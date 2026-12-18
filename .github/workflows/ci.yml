@@ -16,7 +16,13 @@ jobs:
   test:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      # Depo SHA-256 biçiminde; actions/checkout@v4 bu commit'leri bulamıyor.
+      - name: Kodu al
+        shell: bash
+        run: |
+          git init -q --object-format=sha256 .
+          git fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git -c advice.detachedHead=false checkout -q FETCH_HEAD
 
       - uses: dtolnay/rust-toolchain@stable
         with:
