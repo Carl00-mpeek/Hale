@@ -1,0 +1,281 @@
+//! Ayarlar: exe'nin yanındaki `hale.ini`. İlk açılışta Prismatik'ten alınır.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+pub const ORDERS: [&str; 6] = ["RGB", "RBG", "GRB", "GBR", "BRG", "BGR"];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Mode {
+    Screen,
+    Color,
+    Flow,
+}
+
+/// LED'in ekranda baktığı bölge; ekranın 0..1 kesirleri.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Zone {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Config {
+    pub on: bool,
+    pub mode: Mode,
+    pub bright: f32,
+    pub smooth: f32,
+    pub vivid: f32,
+    pub hue: f32,
+    pub sat: f32,
+    pub speed: f32,
+    pub spread: f32,
+    pub temp: f32,
+    pub skip_bars: bool,
+    pub port: String,
+    pub baud: u32,
+    pub order: usize,
+    pub monitor: usize,
+    pub gamma: f32,
+    pub balance: [f32; 3],
+    pub zones: Vec<Zone>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            on: true,
+            mode: Mode::Screen,
+            bright: 1.0,
+            smooth: 0.35,
+            vivid: 0.5,
+            hue: 0.08,
+            sat: 0.8,
+            speed: 0.3,
+            spread: 0.5,
+            temp: 1.0,
+            skip_bars: true,
+            port: "COM3".into(),
+            baud: 115_200,
+            order: 0,
+            monitor: 0,
+            gamma: 2.0,
+            balance: [1.0; 3],
+            zones: default_zones(),
+        }
+    }
+}
+
+pub fn kelvin(temp: f32) -> f32 {
+    2700.0 + 3800.0 * temp
+}
+
+/// 60 LED: sağ alttan yukarı, üstten sola, soldan aşağı.
+fn default_zones() -> Vec<Zone> {
+    let mut z = Vec::new();
+    for i in 0..14 {
+        z.push(Zone { x: 0.875, y: 1.0 - (i + 1) as f32 / 14.0, w: 0.125, h: 1.0 / 14.0 });
+    }
+    for i in 0..32 {
+        z.push(Zone { x: 1.0 - (i + 1) as f32 / 32.0, y: 0.0, w: 1.0 / 32.0, h: 0.14 });
+    }
+    for i in 0..14 {
+        z.push(Zone { x: 0.0, y: i as f32 / 14.0, w: 0.125, h: 1.0 / 14.0 });
+    }
+    z
+}
+
+fn path() -> PathBuf {
+    std::env::current_exe().unwrap_or_default().with_file_name("hale.ini")
+}
+
+impl Config {
+    /// `screens`: monitörlerin masaüstü dikdörtgenleri (x, y, genişlik, yükseklik).
+    pub fn load(screens: &[[f32; 4]]) -> Config {
+        if let Ok(text) = std::fs::read_to_string(path()) {
+            return Config::parse(&text);
+        }
+        let mut cfg = Config::default();
+        if let Some(home) = std::env::var_os("USERPROFILE") {
+            let dir = PathBuf::from(home).join("Prismatik");
+            if let Ok(main) = std::fs::read_to_string(dir.join("main.conf")) {
+                let main = sections(&main);
+                let name = get(&main, "General", "ProfileLast").unwrap_or("Lightpack");
+                let profile = std::fs::read_to_string(dir.join("Profiles").join(format!("{name}.ini")));
+                cfg.import(&main, &sections(&profile.unwrap_or_default()), screens);
+            }
+        }
+        cfg.save();
+        cfg
+    }
+
+    fn import(&mut self, main: &Sections, profile: &Sections, screens: &[[f32; 4]]) {
+        fn num<T: std::str::FromStr>(s: &Sections, sec: &str, key: &str) -> Option<T> {
+            get(s, sec, key)?.parse().ok()
+        }
+        if let Some(p) = get(main, "Adalight", "SerialPort") {
+            self.port = p.into();
+        }
+        self.baud = num(main, "Adalight", "BaudRate").unwrap_or(self.baud);
+        if let Some(i) = get(main, "Adalight", "ColorSequence").and_then(|s| ORDERS.iter().position(|o| *o == s)) {
+            self.order = i;
+        }
+        if let Some(b) = num::<f32>(profile, "Device", "Brightness") {
+            self.bright = (b / 100.0).clamp(0.0, 1.0);
+        }
+        self.gamma = num::<f32>(profile, "Device", "Gamma").unwrap_or(self.gamma).clamp(1.0, 4.0);
+        if get(profile, "Grab", "IsApplyColorTemperatureEnabled") == Some("true") {
+            if let Some(k) = num::<f32>(profile, "Grab", "ColorTemperature") {
+                self.temp = ((k - 2700.0) / 3800.0).clamp(0.0, 1.0);
+            }
+        }
+
+        let count = num(main, "Adalight", "NumberOfLeds").unwrap_or(0usize);
+        let mut rects = Vec::new();
+        for i in 1..=count {
+            let sec = format!("LED_{i}");
+            let pair = |key| {
+                let v = get(profile, &sec, key)?;
+                let v = v.split_once('(')?.1.trim_end_matches(')');
+                let (a, b) = v.split_once(' ')?;
+                Some((a.parse::<f32>().ok()?, b.parse::<f32>().ok()?))
+            };
+            let (Some((x, y)), Some((w, h))) = (pair("Position"), pair("Size")) else { return };
+            rects.push([x, y, w, h]);
+        }
+        let Some(first) = rects.first() else { return };
+        for (c, key) in ["CoefRed", "CoefGreen", "CoefBlue"].into_iter().enumerate() {
+            self.balance[c] = num::<f32>(profile, "LED_1", key).unwrap_or(1.0).clamp(0.0, 1.0);
+        }
+        // Bölgeler hangi monitördeyse ona göre kesre çevir.
+        let (cx, cy) = (first[0] + first[2] / 2.0, first[1] + first[3] / 2.0);
+        let hit = screens
+            .iter()
+            .position(|s| cx >= s[0] && cx < s[0] + s[2] && cy >= s[1] && cy < s[1] + s[3]);
+        self.monitor = hit.unwrap_or(0);
+        let Some(s) = screens.get(self.monitor) else { return };
+        self.zones = rects
+            .iter()
+            .map(|r| Zone { x: (r[0] - s[0]) / s[2], y: (r[1] - s[1]) / s[3], w: r[2] / s[2], h: r[3] / s[3] })
+            .collect();
+    }
+
+    fn parse(text: &str) -> Config {
+        let mut c = Config::default();
+        let mut zones = Vec::new();
+        for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
+            let (k, v) = (k.trim(), v.trim());
+            let unit = |old: f32| v.parse::<f32>().ok().filter(|f| f.is_finite()).map_or(old, |f| f.clamp(0.0, 1.0));
+            let list = || v.split(',').filter_map(|p| p.trim().parse::<f32>().ok()).collect::<Vec<_>>();
+            match k {
+                "on" => c.on = v == "1",
+                "mode" => {
+                    c.mode = match v {
+                        "color" => Mode::Color,
+                        "flow" => Mode::Flow,
+                        _ => Mode::Screen,
+                    }
+                }
+                "bright" => c.bright = unit(c.bright),
+                "smooth" => c.smooth = unit(c.smooth),
+                "vivid" => c.vivid = unit(c.vivid),
+                "hue" => c.hue = unit(c.hue),
+                "sat" => c.sat = unit(c.sat),
+                "speed" => c.speed = unit(c.speed),
+                "spread" => c.spread = unit(c.spread),
+                "temp" => c.temp = unit(c.temp),
+                "skip_bars" => c.skip_bars = v == "1",
+                "port" => c.port = v.into(),
+                "baud" => c.baud = v.parse().ok().filter(|b| *b >= 9600).unwrap_or(c.baud),
+                "order" => c.order = ORDERS.iter().position(|o| *o == v).unwrap_or(0),
+                "monitor" => c.monitor = v.parse().unwrap_or(0),
+                "gamma" => c.gamma = v.parse::<f32>().ok().filter(|g| (1.0..=4.0).contains(g)).unwrap_or(c.gamma),
+                "balance" => {
+                    if let [r, g, b] = list()[..] {
+                        c.balance = [r, g, b].map(|f| f.clamp(0.0, 1.0));
+                    }
+                }
+                "zone" => {
+                    if let [x, y, w, h] = list()[..] {
+                        zones.push(Zone { x, y, w, h });
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !zones.is_empty() {
+            c.zones = zones;
+        }
+        c
+    }
+
+    fn text(&self) -> String {
+        let mode = match self.mode {
+            Mode::Screen => "screen",
+            Mode::Color => "color",
+            Mode::Flow => "flow",
+        };
+        let [r, g, b] = self.balance;
+        let mut s = format!(
+            "on={}\nmode={mode}\nbright={}\nsmooth={}\nvivid={}\nhue={}\nsat={}\nspeed={}\nspread={}\ntemp={}\n\
+             skip_bars={}\nport={}\nbaud={}\norder={}\nmonitor={}\ngamma={}\nbalance={r},{g},{b}\n",
+            self.on as u8, self.bright, self.smooth, self.vivid, self.hue, self.sat, self.speed, self.spread,
+            self.temp, self.skip_bars as u8, self.port, self.baud, ORDERS[self.order], self.monitor, self.gamma,
+        );
+        for z in &self.zones {
+            s += &format!("zone={},{},{},{}\n", z.x, z.y, z.w, z.h);
+        }
+        s
+    }
+
+    pub fn save(&self) {
+        // Yarım yazılmış dosya kalmasın: önce yanına yaz, sonra yerine koy.
+        let tmp = path().with_extension("tmp");
+        if std::fs::write(&tmp, self.text()).is_ok() {
+            let _ = std::fs::rename(&tmp, path());
+        }
+    }
+}
+
+type Sections = HashMap<String, HashMap<String, String>>;
+
+fn sections(text: &str) -> Sections {
+    let mut out = Sections::new();
+    let mut cur = String::new();
+    for line in text.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            cur = name.into();
+        } else if let Some((k, v)) = line.split_once('=') {
+            out.entry(cur.clone()).or_default().insert(k.into(), v.into());
+        }
+    }
+    out
+}
+
+fn get<'a>(s: &'a Sections, sec: &str, key: &str) -> Option<&'a str> {
+    s.get(sec)?.get(key).map(String::as_str)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip() {
+        let c = Config { mode: Mode::Flow, order: 2, hue: 0.25, balance: [1.0, 0.97, 0.99], ..Default::default() };
+        assert_eq!(Config::parse(&c.text()), c);
+    }
+
+    #[test]
+    fn prismatik_import() {
+        let main = sections("[Adalight]\nSerialPort=COM7\nNumberOfLeds=1\nColorSequence=GRB\n");
+        let prof = sections("[LED_1]\nPosition=@Point(2880 540)\nSize=@Size(192 108)\nCoefGreen=0.97\n");
+        let mut c = Config::default();
+        c.import(&main, &prof, &[[0.0, 0.0, 1920.0, 1080.0], [1920.0, 0.0, 1920.0, 1080.0]]);
+        assert_eq!((c.port.as_str(), c.order, c.monitor), ("COM7", 2, 1));
+        assert_eq!(c.zones, [Zone { x: 0.5, y: 0.5, w: 0.1, h: 0.1 }]);
+        assert_eq!(c.balance, [1.0, 0.97, 1.0]);
+    }
+}
