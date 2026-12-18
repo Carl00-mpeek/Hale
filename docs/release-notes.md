@@ -1,4 +1,4 @@
-## Hale 1.0.1
+## Hale 1.0.2
 
 İlk sürüm. Hale, ekranın kenarındaki renkleri monitörün arkasındaki adreslenebilir LED şeride taşır.
 
