@@ -1,5 +1,5 @@
-# Her gönderimde ve PR'da testleri ve clippy'yi çalıştırır.
-# release.yml de bunu çağırır: testler geçmeden sürüm yayınlanmaz.
+# Her gönderimde ve PR'da testleri ve clippy'yi çalıştırır, kurulum dosyasını
+# derleyip kurmayı ve kaldırmayı dener. release.yml de bunu çağırır.
 
 name: CI
 
@@ -35,3 +35,41 @@ jobs:
 
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
+
+  setup:
+    runs-on: windows-latest
+    steps:
+      # Depo SHA-256 biçiminde; actions/checkout@v4 bu commit'leri bulamıyor.
+      - name: Kodu al
+        shell: bash
+        run: |
+          git init -q --object-format=sha256 .
+          git fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git -c advice.detachedHead=false checkout -q FETCH_HEAD
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup kurulamadı' }
+          }
+
+      - name: Kurulum dosyasını derle
+        shell: pwsh
+        run: ./tools/setup.ps1 -NoTest
+
+      - name: Kur, üstüne kur, kaldır
+        shell: pwsh
+        timeout-minutes: 10
+        run: ./tools/test-setup.ps1
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Hale-Setup
+          path: dist/Hale-Setup.exe
+          if-no-files-found: error

@@ -1,15 +1,15 @@
-<p align="center"><a href="README.md">English</a> · <b>Türkçe</b></p>
+<p align="center"><a href="README.md">İngilizce</a> · <b>Türkçe</b></p>
 
 <h1 align="center">Hale</h1>
 
 <p align="center">
   Ekranın kenarındaki renkleri monitörün arkasındaki LED şeride taşıyan<br>
-  küçük ambilight uygulaması. Windows için, Rust ile yazıldı.
+  küçük ortam ışığı uygulaması. Windows için, Rust ile yazıldı.
 </p>
 
 <p align="center">
-  <a href="https://github.com/Carl00-mpeek/Hale/releases/latest"><b>Hale.exe indir</b></a>
-  &nbsp;·&nbsp; tek dosya &nbsp;·&nbsp; kurulum gerekmez &nbsp;·&nbsp; MIT
+  <a href="https://github.com/Carl00-mpeek/Hale/releases/latest"><b>Hale-Setup.exe indir</b></a>
+  &nbsp;·&nbsp; Windows 10 ve 11 &nbsp;·&nbsp; yönetici izni istemez &nbsp;·&nbsp; MIT
 </p>
 
 <p align="center"><img src="docs/hale.png" width="760" alt="Hale'nin ana ekranı, hazır dizilim ve elle dizme sayfaları"></p>
@@ -34,14 +34,14 @@ Kartın sürücüsü (CH340 gibi) Windows'ta kurulu olmalı; Hale kartla COM por
 
 ## Başlarken
 
-1. [Son sürümden](https://github.com/Carl00-mpeek/Hale/releases/latest) `Hale.exe` dosyasını indir, kendi klasörüne koy ve aç. Ayarlar yanındaki `hale.ini` dosyasına yazılır.
+1. [Son sürümden](https://github.com/Carl00-mpeek/Hale/releases/latest) `Hale-Setup.exe` dosyasını indirip kur. Hale `%LOCALAPPDATA%\Programs\Hale` klasörüne kurulur; ayarlar aynı yerdeki `hale.ini` dosyasına yazılır.
 2. Prismatik açıksa kapat: portu aynı anda tek program kullanabilir.
 3. Dişli simgesinden portu seç. Kırmızı ile yeşil karışıyorsa renk sırasını değiştir.
 4. Ekran simgesinden LED sayısını ve ölçüleri gir, şeridin olduğu kenarları sürükleyerek seç, ilk LED'e tıkla.
 
 Pencereyi kapatınca Hale tepside çalışmayı sürdürür. Tamamen kapatmak için tepsi simgesine sağ tıkla, **Çıkış**'ı seç.
 
-Exe imzalı olmadığı için Windows ilk açılışta uyarabilir. Her sürümün notlarında dosyanın SHA-256 özeti yazar.
+Kurulum dosyası imzalı olmadığı için Windows açarken uyarabilir. Her sürümün notlarında dosyanın SHA-256 özeti yazar.
 
 ## Arduino tarafı
 
@@ -64,7 +64,7 @@ Arduino yazılımındaki LED sayısı ve hız Hale'dekiyle aynı olmalı.
 powershell -ExecutionPolicy Bypass -File tools\build.ps1
 ```
 
-Testleri çalıştırır ve `Hale.exe` dosyasını proje klasörüne koyar.
+Testleri çalıştırır ve `Hale.exe` dosyasını proje klasörüne koyar. Kurulum dosyası için [Inno Setup 6](https://jrsoftware.org/isinfo.php) kurup `tools\setup.ps1` çalıştır.
 
 Yeni sürüm için `docs\release-notes.md` yazılır, sonra `tools\release.ps1` çalıştırılır. Gönderilen etiketi GitHub Actions derleyip yayınlar.
 

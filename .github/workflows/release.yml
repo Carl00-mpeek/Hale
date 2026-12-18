@@ -1,58 +1,22 @@
-# Sürüm etiketi (v1.0.0 gibi) gönderilince Hale.exe'yi derler ve GitHub
-# sürümü olarak yayınlar. Testler ya da clippy başarısızsa yayınlamaz.
-#
-# Elle denemek için: Actions → Release → Run workflow (sürüm oluşturmaz,
-# yalnızca derlenen exe'yi çıktı olarak bırakır).
+# Sürüm etiketi (v1.0.1 gibi) gönderilince kurulum dosyasını derler ve GitHub
+# sürümü olarak yayınlar. Testler, clippy ya da kurulum denemesi başarısızsa
+# yayınlamaz.
 
 name: Release
 
 on:
   push:
     tags: ['v*']
-  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  test:
+  ci:
     uses: ./.github/workflows/ci.yml
 
-  build:
-    runs-on: windows-latest
-    steps:
-      # Depo SHA-256 biçiminde; actions/checkout@v4 bu commit'leri bulamıyor.
-      - name: Kodu al
-        shell: bash
-        run: |
-          git init -q --object-format=sha256 .
-          git fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA"
-          git -c advice.detachedHead=false checkout -q FETCH_HEAD
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Etiket ile sürüm aynı mı
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: pwsh
-        run: |
-          $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          if ("v$ver" -ne $env:GITHUB_REF_NAME) { throw "Cargo.toml sürümü v$ver, etiket $env:GITHUB_REF_NAME" }
-
-      - name: Derle
-        shell: pwsh
-        run: ./tools/build.ps1 -NoTest -Out dist
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: Hale
-          path: dist/Hale.exe
-          if-no-files-found: error
-
   publish:
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: [test, build]
+    needs: ci
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -67,7 +31,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: Hale
+          name: Hale-Setup
           path: dist
 
       - name: Sürümü yayınla
@@ -77,8 +41,10 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          $sha = (Get-FileHash dist/Hale.exe -Algorithm SHA256).Hash.ToLower()
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ("v$ver" -ne $tag) { throw "Cargo.toml sürümü v$ver, etiket $tag" }
+          $sha = (Get-FileHash dist/Hale-Setup.exe -Algorithm SHA256).Hash.ToLower()
           $notes = (Get-Content docs/release-notes.md -Raw).TrimEnd()
-          "$notes`n`nSHA-256 (Hale.exe): ``$sha``" | Set-Content notes.md
-          gh release create $tag dist/Hale.exe --verify-tag --title "Hale $tag" --notes-file notes.md
+          "$notes`n`nSHA-256 (Hale-Setup.exe): ``$sha``" | Set-Content notes.md
+          gh release create $tag dist/Hale-Setup.exe --verify-tag --title "Hale $tag" --notes-file notes.md
           if ($LASTEXITCODE -ne 0) { throw 'sürüm yayınlanamadı' }

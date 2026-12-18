@@ -300,6 +300,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let _ = SetWindowPos(hwnd, None, r.left, r.top, w as i32, h as i32, SWP_NOZORDER | SWP_NOACTIVATE);
             with_ui(|u| u.resize((w, h, dpi)));
         }
+        // Kurulum ve kaldırma wParam = 1 ile tamamen kapattırır (tools\setup.iss).
+        WM_CLOSE if wp.0 == 1 => {
+            let _ = DestroyWindow(hwnd);
+        }
         WM_CLOSE => {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }

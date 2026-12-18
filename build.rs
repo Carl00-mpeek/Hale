@@ -28,6 +28,7 @@ fn main() {
 
     let sizes = [16usize, 24, 32, 48, 64];
     let mut group = Vec::new();
+    let mut images = Vec::new();
     for v in [0u16, 1, sizes.len() as u16] {
         group.extend(v.to_le_bytes());
     }
@@ -52,10 +53,23 @@ fn main() {
         group.extend((d.len() as u32).to_le_bytes());
         group.extend(id.to_le_bytes());
         entry(&mut res, 3, id, &d);
+        images.push(d);
     }
     entry(&mut res, 14, 1, &group);
 
-    let path = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("hale.res");
+    // Kurulum dosyasının simgesi: aynı başlık, sıra numarası yerine dosyadaki yer.
+    let mut ico = group[..6].to_vec();
+    let mut at = 6 + 16 * images.len();
+    for (head, d) in group[6..].as_chunks::<14>().0.iter().zip(&images) {
+        ico.extend(&head[..12]);
+        ico.extend((at as u32).to_le_bytes());
+        at += d.len();
+    }
+    ico.extend(images.concat());
+
+    let out = std::env::var("OUT_DIR").unwrap();
+    std::fs::write(std::path::Path::new(&out).join("hale.ico"), ico).unwrap();
+    let path = std::path::Path::new(&out).join("hale.res");
     std::fs::write(&path, res).unwrap();
     println!("cargo:rustc-link-arg-bins={}", path.display());
 }

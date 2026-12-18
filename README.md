@@ -1,4 +1,4 @@
-<p align="center"><b>English</b> · <a href="README.tr.md">Türkçe</a></p>
+<p align="center"><b>English</b> · <a href="README.tr.md">Turkish</a></p>
 
 <h1 align="center">Hale</h1>
 
@@ -8,22 +8,22 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Carl00-mpeek/Hale/releases/latest"><b>Download Hale.exe</b></a>
-  &nbsp;·&nbsp; single file &nbsp;·&nbsp; no installer &nbsp;·&nbsp; MIT
+  <a href="https://github.com/Carl00-mpeek/Hale/releases/latest"><b>Download Hale-Setup.exe</b></a>
+  &nbsp;·&nbsp; Windows 10 and 11 &nbsp;·&nbsp; no admin rights needed &nbsp;·&nbsp; MIT
 </p>
 
 <p align="center"><img src="docs/hale.png" width="760" alt="Hale's main screen, automatic layout and manual layout pages"></p>
 
-The interface is in Turkish. The Turkish label is given in brackets below.
+The app itself is currently in Turkish only; the names below are translations of its labels.
 
 ## What it does
 
-- **Screen (Ekran):** follows the colours at the screen edges live, and can skip the black bars in films.
-- **Colour and Flow (Renk, Akış):** a single colour, or colours moving along the strip.
-- **Automatic layout (Hazır dizilim):** enter the real screen size, the width and height of the rectangle the strip is stuck to, and the LED spacing; the LEDs are placed to match. Hold and drag along the edges to mark where the strip runs.
-- **Manual layout (Elle diz):** drag LEDs one by one. The LED you click lights up white on the strip, so you can see which one it is.
-- **Depth (Derinlik):** how far into the screen each LED reads, from a thin edge (3%) to the middle (50%).
-- **Import from Prismatik (Prismatik'ten al):** takes the LED positions you tuned in Prismatik as they are. On first launch the port and colour order come along too.
+- **Screen:** follows the colours at the screen edges live, and can skip the black bars in films.
+- **Colour and Flow:** a single colour, or colours moving along the strip.
+- **Automatic layout:** enter the real screen size, the width and height of the rectangle the strip is stuck to, and the LED spacing; the LEDs are placed to match. Hold and drag along the edges to mark where the strip runs.
+- **Manual layout:** drag LEDs one by one. The LED you click lights up white on the strip, so you can see which one it is.
+- **Depth:** how far into the screen each LED reads, from a thin edge (3%) to the middle (50%).
+- **Import from Prismatik:** takes the LED positions you tuned in Prismatik as they are. On first launch the port and colour order come along too.
 - The lights go out when the screen locks or turns off, or the computer sleeps.
 
 ## Requirements
@@ -36,14 +36,14 @@ The board's driver (such as CH340) must be installed in Windows; Hale talks to t
 
 ## Getting started
 
-1. Download `Hale.exe` from the [latest release](https://github.com/Carl00-mpeek/Hale/releases/latest), put it in its own folder and run it. Settings are saved next to it in `hale.ini`.
+1. Download `Hale-Setup.exe` from the [latest release](https://github.com/Carl00-mpeek/Hale/releases/latest) and install it. Hale goes into `%LOCALAPPDATA%\Programs\Hale`; settings are saved there in `hale.ini`.
 2. Close Prismatik if it is running: only one program can use the port at a time.
-3. Pick the port from the gear icon. If red and green are swapped, change the colour order (Renk sırası).
+3. Pick the port from the gear icon. If red and green are swapped, change the colour order.
 4. From the screen icon, enter the LED count and sizes, drag along the edges where the strip runs, and click the first LED.
 
-Closing the window leaves Hale running in the tray. To quit, right-click the tray icon and choose **Çıkış**.
+Closing the window leaves Hale running in the tray. To quit, right-click the tray icon and choose the last item in the menu, Exit.
 
-The exe is not code-signed, so Windows may warn on first launch. Each release lists the file's SHA-256.
+The installer is not code-signed, so Windows may warn when you open it. Each release lists the file's SHA-256.
 
 ## The Arduino side
 
@@ -66,7 +66,7 @@ You need [Rust](https://rustup.rs) and the Visual Studio C++ build tools.
 powershell -ExecutionPolicy Bypass -File tools\build.ps1
 ```
 
-This runs the tests and puts `Hale.exe` in the project folder.
+This runs the tests and puts `Hale.exe` in the project folder. For the installer, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) and run `tools\setup.ps1`.
 
 To publish a version, write `docs\release-notes.md` and run `tools\release.ps1`. GitHub Actions builds and releases the pushed tag.
 
