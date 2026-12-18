@@ -11,7 +11,7 @@ use crate::gfx::{rect, Align, Font, Gfx, Rect, Rgba};
 use crate::layout::{snap, Edge, Layout, Slot, DENSITIES, MAX_COUNT, PITCH};
 
 pub const W: f32 = 380.0;
-pub const H: f32 = 520.0;
+pub const H: f32 = 544.0;
 /// Pencerenin sürüklendiği üst şerit ve sağındaki düğmelerin başladığı yer.
 pub const HEADER: f32 = 56.0;
 pub const BUTTONS_X: f32 = W - 128.0;
@@ -35,13 +35,13 @@ const ROW_H: f32 = 56.0;
 const SET_Y: f32 = 274.0;
 const SET_H: f32 = 38.0;
 /// Yerleşim sayfası: üstte hazır/elle seçimi, altında satırlar.
-const WAYS: Rect = rect(PAD, 264.0, INNER, 34.0);
-const LAY_Y: f32 = 300.0;
-const LAY_H: f32 = 31.0;
-const PITCH_TRACK: Rect = rect(PAD, 420.0, INNER, 6.0);
-const READY: Rect = rect(PAD, 442.0, INNER / 2.0 - 5.0, 32.0);
-const FLIP: Rect = rect(PAD + INNER / 2.0 + 5.0, 442.0, INNER / 2.0 - 5.0, 32.0);
-const FOLLOW: Rect = rect(PAD, 479.0, INNER, 30.0);
+const WAYS: Rect = rect(PAD, 264.0, INNER, 32.0);
+const LAY_Y: f32 = 299.0;
+const LAY_H: f32 = 27.0;
+const PITCH_TRACK: Rect = rect(PAD, 459.0, INNER, 6.0);
+const ACTS_Y: f32 = 479.0;
+const ACTS_H: f32 = 30.0;
+const FOLLOW: Rect = rect(PAD, 511.0, INNER, 28.0);
 const SMALL_TRACK: Rect = rect(W - PAD - 156.0, 0.0, 100.0, 4.0);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -60,6 +60,12 @@ pub enum Hit {
     Slot(usize),
     Count(i32),
     Inch(i32),
+    /// Şeridin dolaştığı dikdörtgenin eni (0) ya da boyu (1).
+    Strip(usize, i32),
+    /// Yanların (0) ya da üstle altın (1) okuma derinliği.
+    Reach(usize, i32),
+    /// Prismatik'teki dizilimi alır, hemen ardından basılırsa geri verir.
+    Prism,
     Pitch,
     Ready,
     Flip,
@@ -142,6 +148,9 @@ pub struct Ui {
     /// Geçişte arkada kalan sayfa.
     from: View,
     edit: Anim,
+    /// Önizlemedeki okuma derinliği ve üzerine gelinenin vurgusu.
+    reach: [Anim; 2],
+    shade: [Anim; 2],
     /// Her yuvanın yanıklığı.
     marks: Vec<Anim>,
     stroke: Option<Stroke>,
@@ -157,6 +166,10 @@ pub struct Ui {
     /// Ekran boyu adımlanırken ilk ve son dizilim. Hep ilkinden hesaplanır ki
     /// boyu büyütüp geri almak LED'leri yerinden oynatmasın.
     resized: Option<(Layout, Layout)>,
+    /// Prismatik'te kayıtlı dizilim ve monitörü.
+    prism: Option<(usize, Layout)>,
+    /// Alınmadan önceki monitör ve dizilim, alınan dizilim.
+    undo: Option<(usize, Layout, Layout)>,
     /// Aralık sürüklenirken başlangıçtaki yerleşim; ileri geri gitmek biçimi bozmaz.
     base: Option<Layout>,
     test: Vec<[f32; 3]>,
@@ -195,6 +208,8 @@ impl Ui {
             view,
             from: View::Main,
             edit: Anim::at(arrange as u8 as f32),
+            reach: [Anim::at(cfg.layout.reach.0), Anim::at(cfg.layout.reach.1)],
+            shade: [Anim::at(0.0), Anim::at(0.0)],
             marks: Vec::new(),
             stroke: None,
             sel: 0,
@@ -206,6 +221,8 @@ impl Ui {
             grab: None,
             base: None,
             resized: None,
+            prism: if arrange { prismatik() } else { None },
+            undo: None,
             test: Vec::new(),
             pulse: 0.0,
             tick: 0.0,
@@ -255,14 +272,16 @@ impl Ui {
         self.page.to = 1.0;
         self.edit.to = (to == View::Layout) as u8 as f32;
         self.solo = false;
-        if to != View::Layout {
+        if to == View::Layout {
+            self.prism = prismatik();
+        } else {
             self.hidden();
         }
     }
 
     /// Önizlemedeki monitör, gerçeğiyle aynı oranda.
     fn mon(&self) -> Rect {
-        let (w, h) = self.cfg.layout.size;
+        let (w, h) = self.cfg.layout.screen;
         let k = (MON.w / w).min(MON.h / h);
         let (w, h) = (w * k, h * k);
         rect(MON.x + (MON.w - w) / 2.0, MON.y + (MON.h - h) / 2.0, w, h)
@@ -293,16 +312,17 @@ impl Ui {
         (Slot { edge, at: at.clamp(0.0, 1.0) }, d, inside)
     }
 
-    /// Önizlemede bir milimetre.
-    fn scale(&self) -> f32 {
-        self.mon().w / self.cfg.layout.size.0
+    /// Önizlemede bir milimetre: yatayda ve dikeyde.
+    fn scale(&self, flat: bool) -> f32 {
+        let (m, s) = (self.mon(), self.cfg.layout.size);
+        if flat { m.w / s.0 } else { m.h / s.1 }
     }
 
     /// Elle dizilen LED'in önizlemedeki yeri. Kenardakiler ekranın hemen dışında durur.
     fn led_px(&self, i: usize) -> (f32, f32) {
         let l = &self.cfg.layout;
-        let depth = l.hand[i].depth;
-        spot(self.mon(), l.place(i), if depth > 0.0 { -depth * self.scale() } else { 7.0 })
+        let (s, depth) = (l.place(i), l.hand[i].depth);
+        spot(self.mon(), s, if depth > 0.0 { -depth * self.scale(!s.edge.flat()) } else { 7.0 })
     }
 
     fn led_at(&self, p: (f32, f32)) -> Option<usize> {
@@ -321,10 +341,7 @@ impl Ui {
         }
         l.set_manual(on);
         if on && self.hand.v < 0.05 {
-            // İşaretler hazır dizilimdeki yerlerinden kalkıp yerlerine kayar.
-            let mon = self.mon();
-            let from = l.chain().into_iter().map(|i| spot(mon, l.slot(i), 7.0));
-            self.dots = from.map(|(x, y)| [Anim::at(x), Anim::at(y)]).collect();
+            self.lift(&l);
         }
         self.hand.to = on as u8 as f32;
         self.solo = false;
@@ -345,9 +362,9 @@ impl Ui {
     }
 
     fn move_led(&mut self, p: (f32, f32)) {
-        let k = self.scale();
         let q = self.grab.as_ref().map_or(p, |g| (p.0 - g.off.0, p.1 - g.off.1));
         let (s, d, inside) = self.project(q);
+        let (k, deep) = (self.scale(s.edge.flat()), self.scale(!s.edge.flat()));
         let Some(g) = &mut self.grab else { return };
         // Tıklarken elin titremesi LED'i oynatmaz.
         if !g.moved && (p.0 - g.from.0).hypot(p.1 - g.from.1) < 3.0 {
@@ -356,7 +373,7 @@ impl Ui {
         g.moved = true;
         let mut l = g.base.clone();
 
-        let to = l.led(s, if inside { d / k } else { 0.0 });
+        let to = l.led(s, if inside { d / deep } else { 0.0 });
         l.move_led(self.sel, to, self.follow, (3.0 / k).min(l.pitch * 0.35));
         self.set_layout(l);
     }
@@ -385,23 +402,82 @@ impl Ui {
         }
     }
 
-    /// Ekran boyunu onda bir inç adımlarla değiştirir; en boy oranı korunur.
+    /// Ekran boyunu onda bir inç adımlarla değiştirir; en boy oranı ve şeridin payı korunur.
     fn add_inches(&mut self, d: i32) {
+        let l = &self.cfg.layout;
+        let to = ((inches(l.screen) * 10.0).round() + d as f32).clamp(100.0, 650.0) / 10.0;
+        let k = to / inches(l.screen);
+        self.measure((l.screen.0 * k, l.screen.1 * k), (l.size.0 * k, l.size.1 * k));
+    }
+
+    /// Şeridin dolaştığı dikdörtgenin bir kenarını birer milimetre değiştirir.
+    fn add_strip(&mut self, axis: usize, d: i32) {
+        let (screen, mut size) = (self.cfg.layout.screen, self.cfg.layout.size);
+        let (side, len) = if axis == 0 { (&mut size.0, screen.0) } else { (&mut size.1, screen.1) };
+        *side = (side.round() + d as f32).clamp((len * 0.5).ceil(), (len * 1.4).floor());
+        self.measure(screen, size);
+    }
+
+    /// Okuma derinliğini yüzde birer değiştirir; dizilim aynı kalır.
+    fn add_reach(&mut self, axis: usize, d: i32) {
+        let mut l = self.cfg.layout.clone();
+        let mut r = l.reach;
+        let side = if axis == 0 { &mut r.0 } else { &mut r.1 };
+        *side = ((*side * 100.0).round() + d as f32) / 100.0;
+        l.set_reach(r);
+        self.set_layout(l);
+    }
+
+    fn measure(&mut self, screen: (f32, f32), size: (f32, f32)) {
         let now = self.cfg.layout.clone();
         let from = match self.resized.take() {
             Some((from, last)) if last == now => from,
-            _ => now.clone(),
+            _ => now,
         };
-        let to = ((inches(now.size) * 10.0).round() + d as f32).clamp(100.0, 650.0) / 10.0;
-        let k = to / inches(from.size);
-        let mut l = from.remake(from.pitch, (from.size.0 * k, from.size.1 * k));
-        if (k - 1.0).abs() < 0.001 {
-            l = from.clone();
+        let same = |a: f32, b: f32| (a / b - 1.0).abs() < 0.001;
+        let mut l = if same(size.0, from.size.0) && same(size.1, from.size.1) {
+            from.clone()
+        } else {
+            from.remake(from.pitch, size)
+        };
+        if !same(screen.0, from.screen.0) {
+            l.screen = screen;
         }
         self.resized = Some((from, l.clone()));
         self.set_layout(l);
     }
 
+    /// Alınan Prismatik dizilimi hâlâ ekranda mı; öyleyse düğme geri alır.
+    fn taken(&self) -> bool {
+        self.undo.as_ref().is_some_and(|(_, _, new)| *new == self.cfg.layout)
+    }
+
+    fn take_prismatik(&mut self) {
+        let undo = self.undo.take();
+        let (monitor, l) = match undo {
+            Some((monitor, old, new)) if new == self.cfg.layout => (monitor, old),
+            _ => {
+                let Some((monitor, l)) = self.prism.clone() else { return };
+                self.undo = Some((self.cfg.monitor, self.cfg.layout.clone(), l.clone()));
+                (monitor, l)
+            }
+        };
+        self.cfg.monitor = monitor;
+        if l.manual && self.hand.v < 0.05 {
+            self.lift(&self.cfg.layout.clone());
+        }
+        self.hand.to = l.manual as u8 as f32;
+        self.solo = false;
+        self.pulse = 0.0;
+        self.set_layout(l);
+    }
+
+    /// Elle dizme işaretleri `l`in hazır dizilimdeki yerlerinden kalkıp yerlerine kayar.
+    fn lift(&mut self, l: &Layout) {
+        let mon = self.mon();
+        let from = l.chain().into_iter().map(|i| spot(mon, l.slot(i), 7.0));
+        self.dots = from.map(|(x, y)| [Anim::at(x), Anim::at(y)]).collect();
+    }
     fn draw_stroke(&mut self, p: (f32, f32)) {
         let Some(i) = self.slot_at(p, f32::MAX) else { return };
         let Some(s) = &mut self.stroke else { return };
@@ -498,9 +574,38 @@ impl Ui {
         (rect(W - PAD - 142.0, y, 30.0, 30.0), rect(W - PAD - 30.0, y, 30.0, 30.0))
     }
 
-    fn lay_rects(row: usize) -> (Rect, Rect) {
+    /// Yerleşim satırındaki − ve + düğmeleri, aralarında değer durur.
+    fn lay_steps(row: usize) -> Vec<(Rect, Rect, fn(i32) -> Hit)> {
         let y = LAY_Y + row as f32 * LAY_H + 0.5;
-        (rect(W - PAD - 142.0, y, 30.0, 30.0), rect(W - PAD - 30.0, y, 30.0, 30.0))
+        let pair = |left: f32, right: f32| (rect(left, y, 26.0, 26.0), rect(right - 26.0, y, 26.0, 26.0));
+        let end = W - PAD;
+        let (a, b) = pair(end - 142.0, end);
+        match row {
+            0 => vec![(a, b, Hit::Count)],
+            1 => vec![(a, b, Hit::Inch)],
+            2 | 3 => {
+                let ((a, b), (c, d)) = (pair(end - 206.0, end - 110.0), pair(end - 96.0, end));
+                if row == 2 {
+                    vec![(a, b, |d| Hit::Strip(0, d)), (c, d, |d| Hit::Strip(1, d))]
+                } else {
+                    vec![(a, b, |d| Hit::Reach(0, d)), (c, d, |d| Hit::Reach(1, d))]
+                }
+            }
+            _ => vec![(a, b, Hit::Gap)],
+        }
+    }
+
+    /// Alttaki düğmeler; Prismatik'te dizilim yoksa iki tanedir.
+    fn acts(&self) -> Vec<(Rect, Hit)> {
+        let widths: &[f32] = if self.prism.is_some() { &[96.0, 96.0, 124.0] } else { &[162.0, 162.0] };
+        let mut x = PAD;
+        let hits = [Hit::Ready, Hit::Flip, Hit::Prism];
+        let place = widths.iter().zip(hits).map(|(w, hit)| {
+            let r = rect(x, ACTS_Y, *w, ACTS_H);
+            x += w + 8.0;
+            (r, hit)
+        });
+        place.collect()
     }
 
     fn hit(&self, p: (f32, f32)) -> Hit {
@@ -528,19 +633,18 @@ impl Ui {
             } else if let Some(i) = self.slot_at(p, 18.0) {
                 return Hit::Slot(i);
             }
-            for row in 0..2 + manual as usize {
-                let (a, b) = Ui::lay_rects(row);
+            for (a, b, hit) in (0..4 + manual as usize).flat_map(Ui::lay_steps) {
                 for (r, d) in [(a, -1), (b, 1)] {
                     if r.has(p) {
-                        return [Hit::Count(d), Hit::Inch(d), Hit::Gap(d)][row];
+                        return hit(d);
                     }
                 }
             }
             if manual && FOLLOW.has(p) {
                 return Hit::Follow;
             }
-            return [(PITCH_TRACK.grow(12.0), Hit::Pitch), (READY, Hit::Ready), (FLIP, Hit::Flip)]
-                .into_iter()
+            return std::iter::once((PITCH_TRACK.grow(11.0), Hit::Pitch))
+                .chain(self.acts())
                 .find(|(r, _)| r.has(p))
                 .map_or(Hit::None, |(_, h)| h);
         }
@@ -639,6 +743,15 @@ impl Ui {
                 self.held = 0.0;
                 self.add_inches(d);
             }
+            Hit::Strip(axis, d) => {
+                self.held = 0.0;
+                self.add_strip(axis, d);
+            }
+            Hit::Reach(axis, d) => {
+                self.held = 0.0;
+                self.add_reach(axis, d);
+            }
+            Hit::Prism => self.take_prismatik(),
             Hit::Pitch => {
                 self.base = Some(self.cfg.layout.clone());
                 self.drag(p);
@@ -656,6 +769,7 @@ impl Ui {
                     new.flip();
                 }
                 new.hand.clone_from(&l.hand);
+                (new.screen, new.reach) = (l.screen, l.reach);
                 self.set_layout(new);
             }
             Hit::Flip => {
@@ -691,7 +805,11 @@ impl Ui {
                     1 => self.cfg.order = cycle(self.cfg.order, ORDERS.len()),
                     2 if self.monitors > 1 => {
                         self.cfg.monitor = cycle(self.cfg.monitor.min(self.monitors - 1), self.monitors);
-                        let l = self.cfg.layout.remake(self.cfg.layout.pitch, crate::capture::size_mm(self.cfg.monitor));
+                        let (l, screen) = (&self.cfg.layout, crate::capture::size_mm(self.cfg.monitor));
+                        // Şeridin ekrana göre payı aynı kalır.
+                        let size = (l.size.0 * screen.0 / l.screen.0, l.size.1 * screen.1 / l.screen.1);
+                        let mut l = l.remake(l.pitch, size);
+                        l.screen = screen;
                         self.set_layout(l);
                     }
                     _ => {}
@@ -787,7 +905,13 @@ impl Ui {
         } else if self.view == View::Layout && row(1).has(p) {
             self.add_inches(d);
             self.cfg.save();
-        } else if manual && row(2).has(p) {
+        } else if self.view == View::Layout && row(2).has(p) && p.0 > W - PAD - 206.0 {
+            self.add_strip((p.0 > W - PAD - 103.0) as usize, d);
+            self.cfg.save();
+        } else if self.view == View::Layout && row(3).has(p) && p.0 > W - PAD - 206.0 {
+            self.add_reach((p.0 > W - PAD - 103.0) as usize, d);
+            self.cfg.save();
+        } else if manual && row(4).has(p) {
             self.nudge(d);
             self.cfg.save();
         } else if manual && self.mon().grow(18.0).has(p) {
@@ -828,7 +952,7 @@ impl Ui {
         }
 
         if self.view == View::Layout {
-            if let Hit::Count(d) | Hit::Inch(d) | Hit::Gap(d) = self.press {
+            if let Hit::Count(d) | Hit::Inch(d) | Hit::Strip(_, d) | Hit::Reach(_, d) | Hit::Gap(d) = self.press {
                 // Basılı tutunca saymaya devam eder.
                 self.held += dt;
                 if self.held > 0.4 {
@@ -836,6 +960,8 @@ impl Ui {
                     match self.press {
                         Hit::Count(_) => self.add_leds(d),
                         Hit::Inch(_) => self.add_inches(d),
+                        Hit::Strip(axis, _) => self.add_strip(axis, d),
+                        Hit::Reach(axis, _) => self.add_reach(axis, d),
                         _ => self.nudge(d),
                     }
                 }
@@ -865,7 +991,16 @@ impl Ui {
             }
         }
 
+        let reach = self.cfg.layout.reach;
+        for (axis, to) in [reach.0, reach.1].into_iter().enumerate() {
+            self.reach[axis].to = to;
+            let on = |h: Hit| matches!(h, Hit::Reach(a, _) if a == axis);
+            self.shade[axis].to = (on(self.hover) || on(self.press)) as u8 as f32;
+        }
+
         let mut moving = self.dirty;
+        self.reach.iter_mut().for_each(|a| moving |= a.step(dt, 32.0));
+        self.shade.iter_mut().for_each(|a| moving |= a.step(dt, 20.0));
         self.dots.iter_mut().flatten().for_each(|a| moving |= a.step(dt, 48.0));
         self.marks.iter_mut().for_each(|m| moving |= m.step(dt, 24.0));
         for (a, rate) in [
@@ -967,8 +1102,8 @@ impl Ui {
         let mon = self.mon();
         let edit = self.edit.v;
         let hand = self.hand.v;
-        let gap = l.pitch * self.scale();
-        let long = (gap * 0.72).clamp(1.6, 7.0);
+        let gap = l.pitch * self.scale(true);
+        let long = |tall: bool| (l.pitch * self.scale(!tall) * 0.72).clamp(1.6, 7.0);
         let mix = |k: usize, on: f32| {
             let live = self.leds.get(k).copied().unwrap_or_default();
             let test = self.test.get(k).copied().unwrap_or_default();
@@ -1019,7 +1154,7 @@ impl Ui {
         };
         let mark = |b: &Bar| {
             let peak = b.color.iter().cloned().fold(0.0, f32::max);
-            let (p, q) = (long + 1.5 * b.near, 3.0 + 3.0 * b.near);
+            let (p, q) = (long(b.tall) + 1.5 * b.near, 3.0 + 3.0 * b.near);
             let (w, h) = if b.tall { (q, p) } else { (p, q) };
             let r = rect(b.x - w / 2.0, b.y - h / 2.0, w, h);
             let round = w.min(h) / 2.0;
@@ -1034,6 +1169,21 @@ impl Ui {
         bars.iter().filter(|b| !b.inside).for_each(glow);
         bars.iter().filter(|b| !b.inside).for_each(mark);
         g.fill(mon, 10.0, SCREEN);
+        if edit > 0.0 {
+            // LED'lerin okuduğu alan; ayarı üzerine gelinen kenarlar belirginleşir.
+            let (w, h) = (mon.w * self.reach[0].v, mon.h * self.reach[1].v);
+            let sides = [rect(mon.x, mon.y, w, mon.h), rect(mon.x + mon.w - w, mon.y, w, mon.h)];
+            let flats = [rect(mon.x, mon.y, mon.w, h), rect(mon.x, mon.y + mon.h - h, mon.w, h)];
+            for (pair, shade) in [(sides, &self.shade[0]), (flats, &self.shade[1])] {
+                let ink = Rgba(1.0, 1.0, 1.0, (0.03 + 0.11 * shade.v) * edit);
+                // Ortada birleşince tek parça çizilir, arada köşe izi kalmasın.
+                if pair[0].w * pair[0].h > 0.497 * mon.w * mon.h {
+                    g.fill(mon, 10.0, ink);
+                    continue;
+                }
+                pair.into_iter().for_each(|r| g.fill(r, 10.0f32.min(r.w.min(r.h) / 2.0), ink));
+            }
+        }
         g.stroke(mon, 10.0, LINE);
 
         let (cx, cy) = (mon.x + mon.w / 2.0, mon.y + mon.h / 2.0);
@@ -1132,7 +1282,7 @@ impl Ui {
         // Seçime göre değişen satırlar birbirinin içinden geçer.
         let swap = (2.0 * hand - 1.0).abs();
         let manual = hand >= 0.5;
-        let third = match (manual, self.sel.min(l.count - 1)) {
+        let third: (String, String) = match (manual, self.sel.min(l.count - 1)) {
             (false, _) => {
                 let (strip, around) = (l.placed() as f32 * l.pitch, 2.0 * (l.size.0 + l.size.1));
                 let text = format!("{:.2} m, çevre {:.2} m", strip / 1000.0, around / 1000.0);
@@ -1142,28 +1292,36 @@ impl Ui {
             (_, i) if i < l.hand.len() => (format!("{i} ile {} arası", i + 1), cm(l.distance(i))),
             _ => Default::default(),
         };
-        let size = format!("{:.1} inç", inches(l.size)).replace('.', ",");
-        let rows = [("LED sayısı".to_string(), l.count.to_string()), ("Ekran boyu".to_string(), size), third];
+        let size = format!("{:.1} inç", inches(l.screen)).replace('.', ",");
+        let mm = |v: f32| format!("{:.1}", v / 10.0).replace('.', ",");
+        let percent = |v: f32| format!("%{:.0}", v * 100.0);
+        let rows = [
+            ("LED sayısı".to_string(), vec![l.count.to_string()]),
+            ("Ekran boyu".to_string(), vec![size]),
+            ("Şerit en × boy".to_string(), vec![mm(l.size.0), mm(l.size.1)]),
+            ("Derinlik yan / üst".to_string(), vec![percent(l.reach.0), percent(l.reach.1)]),
+            (third.0, vec![third.1]),
+        ];
         let page = g.alpha;
-        for (row, (name, value)) in rows.iter().enumerate() {
+        for (row, (name, values)) in rows.iter().enumerate() {
             let y = LAY_Y + row as f32 * LAY_H;
-            g.alpha = if row == 2 { page * swap } else { page };
+            g.alpha = if row == 4 { page * swap } else { page };
             g.text(name, rect(PAD + dx, y, 170.0, LAY_H), Font::Body, Align::Left, TEXT);
-            if row == 2 && !manual {
-                g.text(value, rect(PAD + dx, y, INNER, LAY_H), Font::Body, Align::Right, DIM);
+            if row == 4 && !manual {
+                g.text(&values[0], rect(PAD + dx, y, INNER, LAY_H), Font::Body, Align::Right, DIM);
                 continue;
             }
-            let (a, b) = Ui::lay_rects(row);
-            if row == 1 {
-                let real = format!("{:.1} × {:.1} cm", l.size.0 / 10.0, l.size.1 / 10.0).replace('.', ",");
-                g.text(&real, rect(PAD + dx, y, a.x - PAD - 8.0, LAY_H), Font::Small, Align::Right, DIM);
+            for ((a, b, hit), value) in Ui::lay_steps(row).into_iter().zip(values) {
+                if row == 1 {
+                    let real = format!("{} × {} cm", mm(l.screen.0), mm(l.screen.1));
+                    g.text(&real, rect(PAD + dx, y, a.x - PAD - 8.0, LAY_H), Font::Small, Align::Right, DIM);
+                }
+                for (r, d, glyph) in [(a, -1, "\u{E738}"), (b, 1, "\u{E710}")] {
+                    self.icon_button(g, rect(r.x + dx, r.y, r.w, r.h), hit(d), glyph, false);
+                }
+                let r = rect(a.x + a.w + dx, y, b.x - a.x - a.w, LAY_H);
+                g.text(value, r, Font::Body, Align::Center, TEXT);
             }
-            for (r, d, glyph) in [(a, -1, "\u{E738}"), (b, 1, "\u{E710}")] {
-                let hit = [Hit::Count(d), Hit::Inch(d), Hit::Gap(d)][row];
-                self.icon_button(g, rect(r.x + dx, r.y, r.w, r.h), hit, glyph, false);
-            }
-            let r = rect(a.x + 30.0 + dx, y, b.x - a.x - 30.0, LAY_H);
-            g.text(value, r, Font::Body, Align::Center, TEXT);
         }
         g.alpha = page;
         let t = rect(PITCH_TRACK.x + dx, PITCH_TRACK.y, PITCH_TRACK.w, PITCH_TRACK.h);
@@ -1177,8 +1335,12 @@ impl Ui {
             g.fill(rect(x - 0.5, t.y + 13.0, 1.0, 4.0), 0.0, Rgba(1.0, 1.0, 1.0, 0.25));
         }
 
-        let first = if manual { "Aralıkları eşitle" } else { "Baştan diz" };
-        for (r, hit, name, show) in [(READY, Hit::Ready, first, swap), (FLIP, Hit::Flip, "Yönü çevir", 1.0)] {
+        for (r, hit) in self.acts() {
+            let (name, show) = match hit {
+                Hit::Ready => (if manual { "Eşitle" } else { "Baştan diz" }, swap),
+                Hit::Flip => ("Yönü çevir", 1.0),
+                _ => (if self.taken() { "Geri al" } else { "Prismatik'ten al" }, 1.0),
+            };
             let r = rect(r.x + dx, r.y, r.w, r.h).grow(-1.5 * self.pressed(hit));
             g.fill(r, 11.0, Rgba(1.0, 1.0, 1.0, if self.hover == hit { 0.11 } else { 0.06 }));
             g.text(name, r, Font::Body, Align::Center, TEXT.a(show));
@@ -1201,7 +1363,7 @@ impl Ui {
         };
         let turn = if l.cw { "saat yönünde" } else { "saat yönünün tersine" };
         let note = format!("İlk LED {} kenarda, şerit {turn} ilerliyor", side(l.slot(l.start).edge));
-        let r = rect(PAD + dx, 484.0, INNER, 20.0);
+        let r = rect(PAD + dx, 514.0, INNER, 20.0);
         g.text(&note, r, Font::Small, Align::Center, DIM.a(swap));
     }
 
@@ -1321,6 +1483,12 @@ struct Bar {
     show: f32,
     /// Ekranın üzerine konmuş; monitörden sonra çizilir.
     inside: bool,
+}
+
+/// Prismatik kuruluysa oradaki dizilim; dosyalar yalnızca okunur.
+fn prismatik() -> Option<(usize, Layout)> {
+    let screens: Vec<_> = crate::capture::outputs().iter().map(|o| o.2).collect();
+    Config::from_prismatik(&screens, crate::capture::size_mm)
 }
 
 /// Ekranın köşegeni.

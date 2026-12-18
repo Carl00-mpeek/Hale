@@ -1,6 +1,9 @@
 //! LED'lerin monitör çevresindeki gerçek dizilimi. Ölçüler milimetredir:
 //! ekranın boyu EDID'den, iki LED arası şeridin kendisinden gelir.
 //!
+//! Şerit çoğunlukla ekranın tam kenarında değil, arkasında daha küçük bir
+//! dikdörtgende (`size`) durur. Bu dikdörtgen ekranın tamamına karşılık gelir.
+//!
 //! Çevre, LED aralığı kadar arayla yuvalara bölünür. Yuvalar sol üstten
 //! başlayıp saat yönünde numaralanır; hangilerinde LED olduğu `lit`te durur.
 
@@ -17,6 +20,17 @@ pub enum Edge {
     Right,
     Bottom,
     Left,
+}
+
+/// Okuma derinliği baştan: yanlarda ve üstte, altta. Sınırları ikisinde de aynı.
+const REACH: (f32, f32) = (0.12, 0.15);
+const REACHES: (f32, f32) = (0.03, 0.5);
+
+impl Edge {
+    /// Yatay kenar mı.
+    pub fn flat(self) -> bool {
+        matches!(self, Edge::Top | Edge::Bottom)
+    }
 }
 
 const EDGES: [Edge; 4] = [Edge::Top, Edge::Right, Edge::Bottom, Edge::Left];
@@ -53,7 +67,13 @@ pub struct Layout {
     /// Şeritteki toplam LED. Yerleşmemiş olanlar zincirin sonunda sönük kalır.
     pub count: usize,
     pub pitch: f32,
+    /// Şeridin dolaştığı dikdörtgen; bütün hesap bununla yapılır.
     pub size: (f32, f32),
+    /// Ekranın kendisi.
+    pub screen: (f32, f32),
+    /// LED'lerin kenardan içeri ne kadar okuduğu: yanlarda ekran eninin,
+    /// üstte ve altta boyunun payı.
+    pub reach: (f32, f32),
     pub lit: Vec<bool>,
     /// Zincirin ilk LED'inin yuvası ve ilerlediği yön.
     pub start: usize,
@@ -72,7 +92,7 @@ impl Layout {
 
     /// `mid`i ortalayan tek parça şerit.
     fn around(count: usize, pitch: f32, size: (f32, f32), mid: Slot, cw: bool) -> Layout {
-        let mut l = Layout { count, pitch, size, lit: Vec::new(), start: 0, cw, manual: false, hand: Vec::new() };
+        let mut l = Layout { count, pitch, size, screen: size, reach: REACH, lit: Vec::new(), start: 0, cw, manual: false, hand: Vec::new() };
         l.lit = vec![false; l.total()];
         l.start = l.nearest(mid);
         l.lit[l.start] = true;
@@ -80,38 +100,86 @@ impl Layout {
         l
     }
 
-    /// Başka programdan gelen bölgeler yalnızca ekran kesridir; şeridin yerini,
-    /// yönünü ve sayısını alır, LED'leri gerçek aralığıyla yeniden dizer.
-    pub fn from_zones(zones: &[Zone], size: (f32, f32)) -> Layout {
+    /// Başka programda dizilmiş bölgeler. Yatay ve dikey aralıklar ayrı ayrı gerçek
+    /// LED aralığına denk getirilir; şeridin dolaştığı dikdörtgen buradan çıkar.
+    /// Elle dizilim bölgelerin tam yerini, hazır dizilim en yakın yuvaları alır.
+    pub fn from_zones(zones: &[Zone], screen: (f32, f32)) -> Layout {
+        let zones = &zones[..zones.len().min(MAX_COUNT)];
         let slots: Vec<Slot> = zones.iter().map(zone_slot).collect();
-        let len = |e| if matches!(e, Edge::Top | Edge::Bottom) { size.0 } else { size.1 };
-        let mut gaps: Vec<f32> = slots
-            .windows(2)
-            .filter(|p| p[0].edge == p[1].edge)
-            .map(|p| (p[0].at - p[1].at).abs() * len(p[0].edge))
-            .filter(|g| *g > 1.0)
-            .collect();
-        gaps.sort_by(f32::total_cmp);
-        let pitch = gaps.get(gaps.len() / 2).map_or(1000.0 / 60.0, |g| snap(*g, 0.12));
+        let gap = |flat: bool| {
+            let pairs = slots.windows(2).filter(|p| p[0].edge == p[1].edge && p[0].edge.flat() == flat);
+            let mut gaps: Vec<f32> = pairs.map(|p| (p[0].at - p[1].at).abs()).filter(|g| *g > 0.002).collect();
+            gaps.sort_by(f32::total_cmp);
+            (gaps.len() > 2).then(|| gaps[gaps.len() / 2])
+        };
+        let (across, down) = (gap(true), gap(false));
+        let pitch = across.map(|g| g * screen.0).or(down.map(|g| g * screen.1)).map_or(1000.0 / 60.0, |g| snap(g, 0.12));
         // Şerit çevreye sığmıyorsa aralık yanlıştır.
+        let most = 2.0 * (screen.0 + screen.1) * 0.96 / zones.len().max(1) as f32;
+        let pitch = pitch.min(most).clamp(PITCH.0, PITCH.1);
+        let side = |gap: Option<f32>, len: f32| {
+            let k = gap.map_or(1.0, |g| pitch / (g * len)).clamp(0.6, 1.3);
+            if (k - 1.0).abs() < 0.03 { len } else { (len * k).round() }
+        };
+        let size = (side(across, screen.0), side(down, screen.1));
+
         let around = 2.0 * (size.0 + size.1);
-        let pitch = pitch.min(around * 0.96 / zones.len().max(1) as f32).clamp(PITCH.0, PITCH.1);
         let pos = |s: &Slot| perimeter(*s, size);
         let turn: f32 = slots
             .windows(2)
             .map(|p| (pos(&p[1]) - pos(&p[0]) + around / 2.0).rem_euclid(around) - around / 2.0)
             .sum();
         let mid = slots.get(slots.len() / 2).copied().unwrap_or(Slot { edge: Edge::Bottom, at: 0.5 });
-        Layout::around(zones.len().clamp(1, MAX_COUNT), pitch, size, mid, turn > 0.0)
+        let mut l = Layout::around(zones.len().max(1), pitch, size, mid, turn > 0.0);
+        l.screen = screen;
+        let usual = |flat: bool, or: f32| {
+            let deep = zones.iter().zip(&slots).filter(|(_, s)| s.edge.flat() == flat);
+            let mut deep: Vec<f32> = deep.map(|(z, _)| if flat { z.h } else { z.w }).collect();
+            deep.sort_by(f32::total_cmp);
+            deep.get(deep.len() / 2).map_or(or, |d| (d * 100.0).round() / 100.0)
+        };
+        l.set_reach((usual(false, REACH.0), usual(true, REACH.1)));
+        if let Some((start, lit)) = l.follow(&slots) {
+            (l.start, l.lit) = (start, lit);
+        }
+        l.hand = zones.iter().zip(&slots).map(|(z, s)| l.led(*s, zone_depth(z, s.edge, size))).collect();
+        l
     }
 
+    pub fn set_reach(&mut self, (x, y): (f32, f32)) {
+        let fit = |v: f32, or: f32| if v.is_finite() { v.clamp(REACHES.0, REACHES.1) } else { or };
+        self.reach = (fit(x, REACH.0), fit(y, REACH.1));
+    }
+
+    /// Verilen yerlere sırayla en yakın yuvalar; iki LED aynı yuvaya düşerse
+    /// sonraki bir ilerler. Çevreyi dolanıp başa çarparsa olmaz.
+    fn follow(&self, slots: &[Slot]) -> Option<(usize, Vec<bool>)> {
+        let n = self.lit.len();
+        let mut lit = vec![false; n];
+        let start = self.nearest(*slots.first()?);
+        let mut last = None;
+        for s in slots {
+            let mut i = self.nearest(*s);
+            if let Some(p) = last {
+                let ahead = if self.cw { (i + n - p) % n } else { (p + n - i) % n };
+                if ahead == 0 || ahead > n / 2 {
+                    i = self.step(p, true);
+                }
+            }
+            if std::mem::replace(&mut lit[i], true) {
+                return None;
+            }
+            last = Some(i);
+        }
+        Some((start, lit))
+    }
     /// Kayıttan. Yuva sayısı tutmuyorsa (elle değişmiş dosya) hazır dizilim.
     pub fn restore(count: usize, pitch: f32, size: (f32, f32), lit: Vec<bool>, start: usize, cw: bool) -> Layout {
         let count = count.clamp(1, MAX_COUNT);
         let pitch = if pitch.is_finite() { pitch.clamp(PITCH.0, PITCH.1) } else { 1000.0 / 60.0 };
         let ok = |v: f32| v.is_finite() && (50.0..5000.0).contains(&v);
         let size = if ok(size.0) && ok(size.1) { size } else { (531.0, 299.0) };
-        let mut l = Layout { count, pitch, size, lit, start, cw, manual: false, hand: Vec::new() };
+        let mut l = Layout { count, pitch, size, screen: size, reach: REACH, lit, start, cw, manual: false, hand: Vec::new() };
         if l.lit.len() != l.total() || l.placed() == 0 || l.placed() > count || !l.lit.get(start).is_some_and(|b| *b) {
             l = Layout::new(count, pitch, size);
         }
@@ -430,8 +498,8 @@ impl Layout {
     pub fn zones(&self) -> Vec<Zone> {
         let zone = |s: Slot, depth: f32| {
             let (w, h) = match s.edge {
-                Edge::Top | Edge::Bottom => (self.pitch / self.size.0, 0.14),
-                _ => (0.10, self.pitch / self.size.1),
+                Edge::Top | Edge::Bottom => (self.pitch / self.size.0, self.reach.1),
+                _ => (self.reach.0, self.pitch / self.size.1),
             };
             let (x, y) = s.xy();
             let (dx, dy) = (depth / self.size.0, depth / self.size.1);
@@ -479,6 +547,17 @@ fn zone_slot(z: &Zone) -> Slot {
     let k = (0..4).min_by(|a, b| gaps[*a].total_cmp(&gaps[*b])).unwrap_or(2);
     let at = if k % 2 == 0 { z.x + z.w / 2.0 } else { z.y + z.h / 2.0 };
     Slot { edge: EDGES[k], at: at.clamp(0.0, 1.0) }
+}
+
+/// Kenara dayanmayan bölgenin ortası kenardan kaç mm içeride; dayananlar kenardadır.
+fn zone_depth(z: &Zone, edge: Edge, (w, h): (f32, f32)) -> f32 {
+    let (gap, half, len) = match edge {
+        Edge::Top => (z.y, z.h / 2.0, h),
+        Edge::Right => (1.0 - z.x - z.w, z.w / 2.0, w),
+        Edge::Bottom => (1.0 - z.y - z.h, z.h / 2.0, h),
+        Edge::Left => (z.x, z.w / 2.0, w),
+    };
+    if gap > 0.02 { (gap + half) * len } else { 0.0 }
 }
 
 /// Aralık bilinen bir şeride `tol` oranından yakınsa tam onunkine oturur.
@@ -585,6 +664,72 @@ mod tests {
         let back = Layout::from_zones(&l.zones(), S24);
         assert_eq!((back.count, back.pitch, back.cw), (60, P60, false));
         assert!(back.start.abs_diff(l.start) <= 1);
+    }
+
+    /// Derinlik bölgeleri içeri uzatır; kenardaki yerleri kıpırdamaz.
+    #[test]
+    fn reach_grows_inward() {
+        let mut l = Layout::new(60, P60, S24);
+        for manual in [false, true] {
+            l.set_manual(manual);
+            l.set_reach((0.03, 0.03));
+            let thin = l.zones();
+            l.set_reach((9.0, 0.5));
+            assert_eq!(l.reach, (0.5, 0.5));
+            for (a, b) in thin.iter().zip(l.zones()) {
+                let s = zone_slot(a);
+                let (was, now, edge) = match s.edge {
+                    Edge::Top => (a.h, b.h, b.y),
+                    Edge::Bottom => (a.h, b.h, 1.0 - b.y - b.h),
+                    Edge::Left => (a.w, b.w, b.x),
+                    Edge::Right => (a.w, b.w, 1.0 - b.x - b.w),
+                };
+                assert!((was - 0.03).abs() < 1e-5 && (now - 0.5).abs() < 1e-5 && edge.abs() < 1e-5);
+                let along = if s.edge.flat() { (a.x, b.x) } else { (a.y, b.y) };
+                assert_eq!(along.0, along.1);
+            }
+        }
+    }
+
+    /// Gerçek bir şeridin Prismatik'te göz kararı, LED LED ayarlanmış bölgeleri
+    /// (1920×1080, 542×305 mm, metrede 60 LED): x, y, en, boy.
+    #[test]
+    fn hand_tuned_profile() {
+        let mut px: Vec<[f32; 4]> = [723, 644, 567, 494, 421, 344, 271, 199, 126].map(|y| [1680.0, y as f32, 240.0, 62.0]).into();
+        px.push([1680.0, 54.0, 240.0, 54.0]);
+        px.push([1650.0, -8.0, 270.0, 74.0]);
+        px.extend([1600, 1550, 1500, 1450, 1400].map(|x| [x as f32, 0.0, 50.0, 150.0]));
+        px.extend([1343, 1286, 1229, 1172, 1115, 1058].map(|x| [x as f32, 0.0, 57.0, 150.0]));
+        let top = [998, 938, 878, 818, 758, 700, 640, 580, 530, 470, 410, 350, 290, 230, 170, 110];
+        px.extend(top.map(|x| [x as f32, 0.0, 60.0, 150.0]));
+        px.push([0.0, 96.0, 240.0, 65.0]);
+        px.extend([178, 250, 333, 406, 483, 556, 629, 706, 785, 859].map(|y| [0.0, y as f32, 240.0, 55.0]));
+        px.push([0.0, 914.0, 150.0, 166.0]);
+        px.push([170.0, 914.0, 60.0, 166.0]);
+        px.extend([230, 290, 350, 410, 470, 530, 590, 650, 710].map(|x| [x as f32, 895.0, 60.0, 185.0]));
+        let zones: Vec<Zone> =
+            px.iter().map(|r| Zone { x: r[0] / 1920.0, y: r[1] / 1080.0, w: r[2] / 1920.0, h: r[3] / 1080.0 }).collect();
+
+        let mut l = Layout::from_zones(&zones, (542.0, 305.0));
+        assert_eq!((l.count, l.pitch, l.cw, l.size.0, l.screen), (60, P60, false, 542.0, (542.0, 305.0)));
+        assert!((230.0..250.0).contains(&l.size.1), "{:?}", l.size);
+        assert!((0.12..=0.13).contains(&l.reach.0) && (0.13..=0.18).contains(&l.reach.1), "{:?}", l.reach);
+        // Kenar boyunca en büyük ve ortalama sapma, piksel.
+        let off = |l: &Layout| {
+            let d = l.zones().into_iter().zip(&zones).map(|(a, b)| {
+                let s = zone_slot(b);
+                let d = if s.edge.flat() { (a.x + a.w / 2.0 - b.x - b.w / 2.0) * 1920.0 } else { (a.y + a.h / 2.0 - b.y - b.h / 2.0) * 1080.0 };
+                d.abs()
+            });
+            let d: Vec<f32> = d.collect();
+            (d.iter().cloned().fold(0.0, f32::max), d.iter().sum::<f32>() / 60.0)
+        };
+        let ready = off(&l);
+        l.set_manual(true);
+        let hand = off(&l);
+        let old = off(&Layout::around(60, P60, (542.0, 305.0), zone_slot(&zones[30]), false));
+        println!("{:?} once {old:?} hazir {ready:?} elle {hand:?}", l.size);
+        assert!(hand.0 < 1.0 && ready.0 < 60.0 && ready.1 < 25.0, "{ready:?} {hand:?}");
     }
 
     #[test]

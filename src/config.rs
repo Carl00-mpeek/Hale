@@ -82,6 +82,22 @@ fn path() -> PathBuf {
     std::env::current_exe().unwrap_or_default().with_file_name("hale.ini")
 }
 
+/// Prismatik'in genel ayarları ve son kullanılan profili.
+fn prismatik() -> Option<(Sections, Sections)> {
+    let dir = PathBuf::from(std::env::var_os("USERPROFILE")?).join("Prismatik");
+    let main = sections(&std::fs::read_to_string(dir.join("main.conf")).ok()?);
+    let name = get(&main, "General", "ProfileLast").unwrap_or("Lightpack");
+    let profile = std::fs::read_to_string(dir.join("Profiles").join(format!("{name}.ini"))).unwrap_or_default();
+    Some((main, sections(&profile)))
+}
+
+/// Elle ayarlanmış bölgelerin yeri olduğu gibi kalsın diye elle dizilim açılır.
+fn tuned(zones: &[Zone], size: (f32, f32)) -> Layout {
+    let mut l = Layout::from_zones(zones, size);
+    l.set_manual(true);
+    l
+}
+
 impl Config {
     /// `screens`: monitörlerin masaüstü dikdörtgenleri (x, y, genişlik, yükseklik).
     /// `size`: monitörün gerçek boyu, mm. İkinci değer: yerleşim kayıttan mı geldi.
@@ -95,26 +111,28 @@ impl Config {
             return (cfg, known);
         }
         let mut cfg = Config::default();
-        if let Some(home) = std::env::var_os("USERPROFILE") {
-            let dir = PathBuf::from(home).join("Prismatik");
-            if let Ok(main) = std::fs::read_to_string(dir.join("main.conf")) {
-                let main = sections(&main);
-                let name = get(&main, "General", "ProfileLast").unwrap_or("Lightpack");
-                let profile = std::fs::read_to_string(dir.join("Profiles").join(format!("{name}.ini")));
-                cfg.import(&main, &sections(&profile.unwrap_or_default()), screens);
-            }
-        }
-        cfg.set_layout(Layout::from_zones(&cfg.zones, size(cfg.monitor)));
+        let layout = match prismatik() {
+            Some((main, profile)) if cfg.import(&main, &profile, screens) => tuned(&cfg.zones, size(cfg.monitor)),
+            _ => Layout::new(cfg.layout.count, cfg.layout.pitch, size(cfg.monitor)),
+        };
+        cfg.set_layout(layout);
         cfg.save();
         (cfg, false)
     }
 
+    /// Prismatik'teki dizilim ve monitörü; diğer ayarlara dokunmaz.
+    pub fn from_prismatik(screens: &[[f32; 4]], size: impl Fn(usize) -> (f32, f32)) -> Option<(usize, Layout)> {
+        let (main, profile) = prismatik()?;
+        let mut c = Config::default();
+        c.import(&main, &profile, screens).then(|| (c.monitor, tuned(&c.zones, size(c.monitor))))
+    }
     pub fn set_layout(&mut self, layout: Layout) {
         self.zones = layout.zones();
         self.layout = layout;
     }
 
-    fn import(&mut self, main: &Sections, profile: &Sections, screens: &[[f32; 4]]) {
+    /// Dönen değer: LED bölgeleri de alındı mı.
+    fn import(&mut self, main: &Sections, profile: &Sections, screens: &[[f32; 4]]) -> bool {
         fn num<T: std::str::FromStr>(s: &Sections, sec: &str, key: &str) -> Option<T> {
             get(s, sec, key)?.parse().ok()
         }
@@ -145,10 +163,10 @@ impl Config {
                 let (a, b) = v.split_once(' ')?;
                 Some((a.parse::<f32>().ok()?, b.parse::<f32>().ok()?))
             };
-            let (Some((x, y)), Some((w, h))) = (pair("Position"), pair("Size")) else { return };
+            let (Some((x, y)), Some((w, h))) = (pair("Position"), pair("Size")) else { return false };
             rects.push([x, y, w, h]);
         }
-        let Some(first) = rects.first() else { return };
+        let Some(first) = rects.first() else { return false };
         for (c, key) in ["CoefRed", "CoefGreen", "CoefBlue"].into_iter().enumerate() {
             self.balance[c] = num::<f32>(profile, "LED_1", key).unwrap_or(1.0).clamp(0.0, 1.0);
         }
@@ -158,18 +176,20 @@ impl Config {
             .iter()
             .position(|s| cx >= s[0] && cx < s[0] + s[2] && cy >= s[1] && cy < s[1] + s[3]);
         self.monitor = hit.unwrap_or(0);
-        let Some(s) = screens.get(self.monitor) else { return };
+        let Some(s) = screens.get(self.monitor) else { return false };
         self.zones = rects
             .iter()
             .map(|r| Zone { x: (r[0] - s[0]) / s[2], y: (r[1] - s[1]) / s[3], w: r[2] / s[2], h: r[3] / s[3] })
             .collect();
+        true
     }
 
     /// İkinci değer: dosyada LED yerleşimi var mıydı.
     fn parse(text: &str) -> (Config, bool) {
         let mut c = Config::default();
         let (mut count, mut pitch, mut size, mut first, mut cw) = (60, 1000.0 / 60.0, (0.0, 0.0), 0, false);
-        let mut lit = Vec::new();
+        let (mut lit, mut strip) = (Vec::new(), None);
+        let mut reach = None;
         let (mut hand, mut manual) = (Vec::new(), false);
         let mut zones = Vec::new();
         for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
@@ -211,6 +231,16 @@ impl Config {
                         size = (w, h);
                     }
                 }
+                "strip_mm" => {
+                    if let [w, h] = list()[..] {
+                        strip = Some((w, h));
+                    }
+                }
+                "reach" => {
+                    if let [x, y] = list()[..] {
+                        reach = Some((x, y));
+                    }
+                }
                 "first" => first = v.parse().unwrap_or(0),
                 "clockwise" => cw = v == "1",
                 "layout" => lit = v.bytes().map(|b| b == b'1').collect(),
@@ -227,7 +257,13 @@ impl Config {
         }
         let known = !lit.is_empty();
         if known {
-            let mut l = Layout::restore(count, pitch, size, lit, first, cw);
+            let mut l = Layout::restore(count, pitch, strip.unwrap_or(size), lit, first, cw);
+            if size.0 >= 50.0 && size.1 >= 50.0 {
+                l.screen = size;
+            }
+            if let Some(r) = reach {
+                l.set_reach(r);
+            }
             l.restore_hand(hand, manual);
             c.set_layout(l);
         } else if !zones.is_empty() {
@@ -251,8 +287,8 @@ impl Config {
         );
         let l = &self.layout;
         s += &format!(
-            "leds={}\npitch_mm={}\nscreen_mm={},{}\nfirst={}\nclockwise={}\nlayout=",
-            l.count, l.pitch, l.size.0, l.size.1, l.start, l.cw as u8
+            "leds={}\npitch_mm={}\nscreen_mm={},{}\nstrip_mm={},{}\nreach={},{}\nfirst={}\nclockwise={}\nlayout=",
+            l.count, l.pitch, l.screen.0, l.screen.1, l.size.0, l.size.1, l.reach.0, l.reach.1, l.start, l.cw as u8
         );
         s.extend(l.lit.iter().map(|b| if *b { '1' } else { '0' }));
         // Elle dizilim: LED başına çevredeki yeri ve kenardan içeri uzaklığı, mm.
@@ -301,6 +337,8 @@ mod tests {
         l.take(l.start);
         c.set_layout(l.clone());
         assert_eq!(Config::parse(&c.text()), (c.clone(), true));
+        l.screen = (620.0, 350.0);
+        l.set_reach((0.31, 0.08));
         l.set_manual(true);
         l.move_led(7, Led { at: 123.4, depth: 56.7 }, false, 0.0);
         c.set_layout(l);
