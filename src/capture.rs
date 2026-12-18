@@ -1,14 +1,17 @@
 //! Ekran yakalama: DXGI Desktop Duplication. Küçültmeyi GPU yapar (mipmap),
 //! işlemciye yalnızca ~240×135'lik görüntü iner.
 
-use windows::core::{Interface, Result};
+use windows::core::{w, Interface, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{E_FAIL, HMODULE};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 use windows::Win32::Graphics::Dxgi::*;
+use windows::Win32::Graphics::Gdi::{EnumDisplayDevicesW, DISPLAY_DEVICEW};
+use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_BINARY};
 
 use crate::config::Zone;
+use crate::layout::edid_size;
 
 /// Bağlı ekranlar ve masaüstündeki yerleri; birincil ekran başta.
 pub fn outputs() -> Vec<(IDXGIAdapter1, IDXGIOutput, [f32; 4])> {
@@ -28,6 +31,46 @@ pub fn outputs() -> Vec<(IDXGIAdapter1, IDXGIOutput, [f32; 4])> {
     }
     list.sort_by_key(|(_, _, r)| (r[0] != 0.0 || r[1] != 0.0, r[0] as i32, r[1] as i32));
     list
+}
+
+/// Monitörün görüntü alanı, mm. EDID yoksa ya da saçmaysa 24 inç varsayılır.
+pub fn size_mm(monitor: usize) -> (f32, f32) {
+    let list = outputs();
+    let Some((_, output, r)) = list.get(monitor).or(list.first()) else { return (531.0, 299.0) };
+    let aspect = r[2] / r[3].max(1.0);
+    let of = |diag: f32| {
+        let h = diag / (1.0 + aspect * aspect).sqrt();
+        ((h * aspect).round(), h.round())
+    };
+    let Some((w, h)) = read_edid(output).and_then(|e| edid_size(&e)) else { return of(609.6) };
+    let (w, h) = if (aspect < 1.0) == (w < h) { (w, h) } else { (h, w) }; // dik duran ekran
+    if (w / h / aspect - 1.0).abs() < 0.08 {
+        (w, h)
+    } else {
+        of(w.hypot(h))
+    }
+}
+
+fn read_edid(output: &IDXGIOutput) -> Option<Vec<u8>> {
+    unsafe {
+        let name = output.GetDesc().ok()?.DeviceName;
+        let mut d = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+        const INTERFACE_NAME: u32 = 1;
+        EnumDisplayDevicesW(PCWSTR(name.as_ptr()), 0, &mut d, INTERFACE_NAME).ok().ok()?;
+        // \\?\DISPLAY#model#örnek#{...}
+        let id = String::from_utf16_lossy(&d.DeviceID);
+        let mut parts = id.split('#').skip(1);
+        let (model, instance) = (parts.next()?, parts.next()?);
+        let key = HSTRING::from(format!(
+            r"SYSTEM\CurrentControlSet\Enum\DISPLAY\{model}\{instance}\Device Parameters"
+        ));
+        let mut buf = vec![0u8; 1024];
+        let mut len = buf.len() as u32;
+        let out = Some(buf.as_mut_ptr().cast());
+        RegGetValueW(HKEY_LOCAL_MACHINE, &key, w!("EDID"), RRF_RT_REG_BINARY, None, out, Some(&mut len)).ok().ok()?;
+        buf.truncate(len as usize);
+        Some(buf)
+    }
 }
 
 struct Textures {

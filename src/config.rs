@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use crate::layout::Layout;
+
 pub const ORDERS: [&str; 6] = ["RGB", "RBG", "GRB", "GBR", "BRG", "BGR"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -40,11 +42,14 @@ pub struct Config {
     pub monitor: usize,
     pub gamma: f32,
     pub balance: [f32; 3],
+    pub layout: Layout,
+    /// `layout`tan hesaplanır, şerit sırasıyla.
     pub zones: Vec<Zone>,
 }
 
 impl Default for Config {
     fn default() -> Self {
+        let layout = Layout::new(60, 1000.0 / 60.0, (531.0, 299.0));
         Config {
             on: true,
             mode: Mode::Screen,
@@ -63,7 +68,8 @@ impl Default for Config {
             monitor: 0,
             gamma: 2.0,
             balance: [1.0; 3],
-            zones: default_zones(),
+            zones: layout.zones(),
+            layout,
         }
     }
 }
@@ -72,30 +78,21 @@ pub fn kelvin(temp: f32) -> f32 {
     2700.0 + 3800.0 * temp
 }
 
-/// 60 LED: sağ alttan yukarı, üstten sola, soldan aşağı.
-fn default_zones() -> Vec<Zone> {
-    let mut z = Vec::new();
-    for i in 0..14 {
-        z.push(Zone { x: 0.875, y: 1.0 - (i + 1) as f32 / 14.0, w: 0.125, h: 1.0 / 14.0 });
-    }
-    for i in 0..32 {
-        z.push(Zone { x: 1.0 - (i + 1) as f32 / 32.0, y: 0.0, w: 1.0 / 32.0, h: 0.14 });
-    }
-    for i in 0..14 {
-        z.push(Zone { x: 0.0, y: i as f32 / 14.0, w: 0.125, h: 1.0 / 14.0 });
-    }
-    z
-}
-
 fn path() -> PathBuf {
     std::env::current_exe().unwrap_or_default().with_file_name("hale.ini")
 }
 
 impl Config {
     /// `screens`: monitörlerin masaüstü dikdörtgenleri (x, y, genişlik, yükseklik).
-    pub fn load(screens: &[[f32; 4]]) -> Config {
+    /// `size`: monitörün gerçek boyu, mm. İkinci değer: yerleşim kayıttan mı geldi.
+    pub fn load(screens: &[[f32; 4]], size: impl Fn(usize) -> (f32, f32)) -> (Config, bool) {
         if let Ok(text) = std::fs::read_to_string(path()) {
-            return Config::parse(&text);
+            let (mut cfg, known) = Config::parse(&text);
+            if !known {
+                cfg.set_layout(Layout::from_zones(&cfg.zones, size(cfg.monitor)));
+                cfg.save();
+            }
+            return (cfg, known);
         }
         let mut cfg = Config::default();
         if let Some(home) = std::env::var_os("USERPROFILE") {
@@ -107,8 +104,14 @@ impl Config {
                 cfg.import(&main, &sections(&profile.unwrap_or_default()), screens);
             }
         }
+        cfg.set_layout(Layout::from_zones(&cfg.zones, size(cfg.monitor)));
         cfg.save();
-        cfg
+        (cfg, false)
+    }
+
+    pub fn set_layout(&mut self, layout: Layout) {
+        self.zones = layout.zones();
+        self.layout = layout;
     }
 
     fn import(&mut self, main: &Sections, profile: &Sections, screens: &[[f32; 4]]) {
@@ -162,8 +165,11 @@ impl Config {
             .collect();
     }
 
-    fn parse(text: &str) -> Config {
+    /// İkinci değer: dosyada LED yerleşimi var mıydı.
+    fn parse(text: &str) -> (Config, bool) {
         let mut c = Config::default();
+        let (mut count, mut pitch, mut size, mut first, mut cw) = (60, 1000.0 / 60.0, (0.0, 0.0), 0, false);
+        let mut lit = Vec::new();
         let mut zones = Vec::new();
         for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
             let (k, v) = (k.trim(), v.trim());
@@ -197,6 +203,17 @@ impl Config {
                         c.balance = [r, g, b].map(|f| f.clamp(0.0, 1.0));
                     }
                 }
+                "leds" => count = v.parse().unwrap_or(count),
+                "pitch_mm" => pitch = v.parse().unwrap_or(pitch),
+                "screen_mm" => {
+                    if let [w, h] = list()[..] {
+                        size = (w, h);
+                    }
+                }
+                "first" => first = v.parse().unwrap_or(0),
+                "clockwise" => cw = v == "1",
+                "layout" => lit = v.bytes().map(|b| b == b'1').collect(),
+                // Eski sürümün kaydı; yerleşime çevrilir.
                 "zone" => {
                     if let [x, y, w, h] = list()[..] {
                         zones.push(Zone { x, y, w, h });
@@ -205,10 +222,13 @@ impl Config {
                 _ => {}
             }
         }
-        if !zones.is_empty() {
+        let known = !lit.is_empty();
+        if known {
+            c.set_layout(Layout::restore(count, pitch, size, lit, first, cw));
+        } else if !zones.is_empty() {
             c.zones = zones;
         }
-        c
+        (c, known)
     }
 
     fn text(&self) -> String {
@@ -224,10 +244,13 @@ impl Config {
             self.on as u8, self.bright, self.smooth, self.vivid, self.hue, self.sat, self.speed, self.spread,
             self.temp, self.skip_bars as u8, self.port, self.baud, ORDERS[self.order], self.monitor, self.gamma,
         );
-        for z in &self.zones {
-            s += &format!("zone={},{},{},{}\n", z.x, z.y, z.w, z.h);
-        }
-        s
+        let l = &self.layout;
+        s += &format!(
+            "leds={}\npitch_mm={}\nscreen_mm={},{}\nfirst={}\nclockwise={}\nlayout=",
+            l.count, l.pitch, l.size.0, l.size.1, l.start, l.cw as u8
+        );
+        s.extend(l.lit.iter().map(|b| if *b { '1' } else { '0' }));
+        s + "\n"
     }
 
     pub fn save(&self) {
@@ -264,8 +287,12 @@ mod tests {
 
     #[test]
     fn round_trip() {
-        let c = Config { mode: Mode::Flow, order: 2, hue: 0.25, balance: [1.0, 0.97, 0.99], ..Default::default() };
-        assert_eq!(Config::parse(&c.text()), c);
+        let mut c = Config { mode: Mode::Flow, order: 2, hue: 0.25, balance: [1.0, 0.97, 0.99], ..Default::default() };
+        let mut l = Layout::new(90, 1000.0 / 74.0, (597.0, 336.0));
+        l.flip();
+        l.take(l.start);
+        c.set_layout(l);
+        assert_eq!(Config::parse(&c.text()), (c, true));
     }
 
     #[test]

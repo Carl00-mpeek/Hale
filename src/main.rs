@@ -7,6 +7,7 @@ mod config;
 mod engine;
 mod gfx;
 mod icon;
+mod layout;
 mod serial;
 mod ui;
 
@@ -61,7 +62,7 @@ fn main() -> Result<()> {
         }
 
         let screens: Vec<_> = capture::outputs().iter().map(|o| o.2).collect();
-        let cfg = config::Config::load(&screens);
+        let (cfg, placed) = config::Config::load(&screens, capture::size_mm);
         engine::init(cfg.clone());
 
         let inst: HINSTANCE = GetModuleHandleW(None)?.into();
@@ -96,7 +97,7 @@ fn main() -> Result<()> {
             None,
         )?;
 
-        UI.with(|u| *u.borrow_mut() = Some(Ui::new(hwnd, cfg, (pw, ph, dpi), autostart_enabled())));
+        UI.with(|u| *u.borrow_mut() = Some(Ui::new(hwnd, cfg, (pw, ph, dpi), autostart_enabled(), !placed)));
         tray(hwnd, NIM_ADD);
         let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
         let _ = RegisterPowerSettingNotification(
@@ -275,6 +276,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             _ => {}
         },
+        // Pencere görünmüyorken şeritte yerleşim renkleri kalmasın.
+        WM_SHOWWINDOW if wp.0 == 0 => {
+            with_ui(Ui::hidden);
+        }
+        WM_SIZE if wp.0 as u32 == SIZE_MINIMIZED => {
+            with_ui(Ui::hidden);
+        }
         // Pencere sürüklenirken Windows kendi döngüsünü çalıştırır; çizimi zamanlayıcı sürdürür.
         WM_ENTERSIZEMOVE => {
             SetTimer(hwnd, 1, 10, None);

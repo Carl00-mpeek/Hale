@@ -76,6 +76,7 @@ pub struct Gfx {
     rt: ID2D1RenderTarget,
     swap: IDXGISwapChain1,
     brush: ID2D1SolidColorBrush,
+    glow: ID2D1Bitmap,
     fonts: [IDWriteTextFormat; 5],
     _comp: (IDCompositionDevice, IDCompositionTarget, IDCompositionVisual),
     /// Bölüm geçişlerinde tüm çizimlere uygulanan saydamlık.
@@ -84,6 +85,24 @@ pub struct Gfx {
 
 fn pt(x: f32, y: f32) -> D2D_POINT_2F {
     D2D_POINT_2F { x, y }
+}
+
+const GLOW: usize = 96;
+
+/// Işık lekesinin saydamlık maskesi: her LED için yeniden hesaplanmasın diye bir kez çizilir.
+fn glow_mask() -> Vec<u8> {
+    const CURVE: [(f32, f32); 4] = [(0.0, 1.0), (0.35, 0.5), (0.7, 0.12), (1.0, 0.0)];
+    let mid = GLOW as f32 / 2.0;
+    (0..GLOW * GLOW)
+        .map(|i| {
+            let (x, y) = ((i % GLOW) as f32 + 0.5 - mid, (i / GLOW) as f32 + 0.5 - mid);
+            let d = x.hypot(y) / (mid - 1.0);
+            let v = CURVE.windows(2).find(|p| d < p[1].0).map_or(0.0, |p| {
+                p[0].1 + (p[1].1 - p[0].1) * (d - p[0].0) / (p[1].0 - p[0].0)
+            });
+            (v * 255.0).round() as u8
+        })
+        .collect()
 }
 
 impl Gfx {
@@ -153,7 +172,15 @@ impl Gfx {
                 font(icons, DWRITE_FONT_WEIGHT_NORMAL, 12.0)?,
                 font(icons, DWRITE_FONT_WEIGHT_NORMAL, 22.0)?,
             ];
-            let g = Gfx { ctx, rt, swap, brush, fonts, _comp: (comp, target, visual), alpha: 1.0 };
+            let props = D2D1_BITMAP_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+            };
+            let mask = glow_mask();
+            let size = D2D_SIZE_U { width: GLOW as u32, height: GLOW as u32 };
+            let glow = rt.CreateBitmap(size, Some(mask.as_ptr().cast()), GLOW as u32, &props)?;
+            let g = Gfx { ctx, rt, swap, brush, glow, fonts, _comp: (comp, target, visual), alpha: 1.0 };
             g.attach(dpi)?;
             Ok(g)
         }
@@ -227,17 +254,18 @@ impl Gfx {
 
     /// Kenara doğru yumuşakça sönen ışık lekesi.
     pub fn glow(&self, x: f32, y: f32, r: f32, c: Rgba) {
-        let Ok(stops) = self.stops(&[(0.0, c), (0.35, c.a(0.5)), (0.7, c.a(0.12)), (1.0, c.a(0.0))]) else { return };
-        let p = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-            center: pt(x, y),
-            gradientOriginOffset: pt(0.0, 0.0),
-            radiusX: r,
-            radiusY: r,
-        };
+        let dest = rect(x - r, y - r, 2.0 * r, 2.0 * r).d2d();
         unsafe {
-            if let Ok(b) = self.rt.CreateRadialGradientBrush(&p, None, &stops) {
-                self.rt.FillEllipse(&D2D1_ELLIPSE { point: pt(x, y), radiusX: r, radiusY: r }, &b);
-            }
+            // Maskeyle doldurma yalnızca kenar yumuşatma kapalıyken çalışır.
+            self.rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            self.rt.FillOpacityMask(
+                &self.glow,
+                self.paint(c),
+                D2D1_OPACITY_MASK_CONTENT_GRAPHICS,
+                Some(&dest),
+                None,
+            );
+            self.rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         }
     }
 
