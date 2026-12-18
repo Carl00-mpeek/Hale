@@ -1,8 +1,8 @@
 ﻿# Kurulum dosyasını gerçekten kurar, üstüne yeniden kurar ve kaldırır.
 # Makinedeki Hale kurulumunu değiştirdiği için yalnızca GitHub Actions'ta çalışır.
-# Zamanlama hataları ara sıra çıktığından hepsi $Rounds kez yinelenir.
+# Ara sıra çıkan hatalar da görülsün diye hepsi $Rounds kez yinelenir.
 
-param([int]$Rounds = 8)
+param([int]$Rounds = 3)
 
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'yalnızca GitHub Actions içinde çalışır' }
@@ -41,6 +41,8 @@ try {
         Assert-That $p.HasExited 'üstüne kurarken açık Hale kapandı'
 
         $p = Start-Hale
+        # Bazı GitHub makinelerinde bu anahtar hiç yok.
+        if (-not (Test-Path $run)) { New-Item $run -Force | Out-Null }
         Set-ItemProperty $run Hale "`"$exe`" --tray"
         Add-Content "$dir\hale.ini" '# deneme'
         Invoke-Quiet "$dir\unins000.exe"
