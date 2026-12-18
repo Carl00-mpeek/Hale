@@ -1,0 +1,4 @@
+# C çalışma kitaplığı exe'nin içine girsin: Visual C++ paketi kurulu olmayan
+# bilgisayarlarda da tek dosya olarak açılsın.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

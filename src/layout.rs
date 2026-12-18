@@ -205,7 +205,7 @@ impl Layout {
         let sides = self.sides();
         for (k, edge) in EDGES.into_iter().enumerate() {
             if i < sides[k] {
-                let len = if k % 2 == 0 { self.size.0 } else { self.size.1 };
+                let len = if k.is_multiple_of(2) { self.size.0 } else { self.size.1 };
                 // Yuvalar kenara ortalanır, araları tam şerit aralığı kadardır.
                 let at = 0.5 + (i as f32 - (sides[k] - 1) as f32 / 2.0) * self.pitch / len;
                 return Slot { edge, at: if k < 2 { at } else { 1.0 - at } };
@@ -218,7 +218,7 @@ impl Layout {
     pub fn nearest(&self, s: Slot) -> usize {
         let sides = self.sides();
         let k = s.edge as usize;
-        let len = if k % 2 == 0 { self.size.0 } else { self.size.1 };
+        let len = if k.is_multiple_of(2) { self.size.0 } else { self.size.1 };
         let at = if k < 2 { s.at } else { 1.0 - s.at };
         let i = ((at - 0.5) * len / self.pitch + (sides[k] - 1) as f32 / 2.0).round();
         sides[..k].iter().sum::<usize>() + i.clamp(0.0, (sides[k] - 1) as f32) as usize
@@ -545,7 +545,7 @@ fn perimeter(s: Slot, (w, h): (f32, f32)) -> f32 {
 fn zone_slot(z: &Zone) -> Slot {
     let gaps = [z.y, 1.0 - z.x - z.w, 1.0 - z.y - z.h, z.x];
     let k = (0..4).min_by(|a, b| gaps[*a].total_cmp(&gaps[*b])).unwrap_or(2);
-    let at = if k % 2 == 0 { z.x + z.w / 2.0 } else { z.y + z.h / 2.0 };
+    let at = if k.is_multiple_of(2) { z.x + z.w / 2.0 } else { z.y + z.h / 2.0 };
     Slot { edge: EDGES[k], at: at.clamp(0.0, 1.0) }
 }
 

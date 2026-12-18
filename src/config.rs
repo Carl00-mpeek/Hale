@@ -245,7 +245,7 @@ impl Config {
                 "clockwise" => cw = v == "1",
                 "layout" => lit = v.bytes().map(|b| b == b'1').collect(),
                 "manual" => manual = v == "1",
-                "hand" => hand = list().chunks_exact(2).map(|p| Led { at: p[0], depth: p[1] }).collect(),
+                "hand" => hand = list().as_chunks::<2>().0.iter().map(|p| Led { at: p[0], depth: p[1] }).collect(),
                 // Eski sürümün kaydı; yerleşime çevrilir.
                 "zone" => {
                     if let [x, y, w, h] = list()[..] {

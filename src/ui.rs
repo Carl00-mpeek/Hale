@@ -575,6 +575,7 @@ impl Ui {
     }
 
     /// Yerleşim satırındaki − ve + düğmeleri, aralarında değer durur.
+    #[allow(clippy::type_complexity)]
     fn lay_steps(row: usize) -> Vec<(Rect, Rect, fn(i32) -> Hit)> {
         let y = LAY_Y + row as f32 * LAY_H + 0.5;
         let pair = |left: f32, right: f32| (rect(left, y, 26.0, 26.0), rect(right - 26.0, y, 26.0, 26.0));

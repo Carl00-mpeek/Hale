@@ -203,7 +203,7 @@ pub fn average(px: &[u8], w: usize, h: usize, z: &Zone, bar: f32) -> [f32; 3] {
     let mut sum = [0u32; 3];
     let mut n = 0;
     for y in span(fit(z.y), fit(z.y + z.h), h) {
-        for p in px[(y * w + cols.start) * 4..(y * w + cols.end) * 4].chunks_exact(4) {
+        for p in px[(y * w + cols.start) * 4..(y * w + cols.end) * 4].as_chunks::<4>().0 {
             for c in 0..3 {
                 sum[c] += p[2 - c] as u32;
             }
@@ -223,7 +223,7 @@ pub struct Bars {
 
 impl Bars {
     pub fn update(&mut self, px: &[u8], w: usize, h: usize) -> f32 {
-        let dark = |y: usize| px[y * w * 4..(y + 1) * w * 4].chunks_exact(4).all(|p| p[..3].iter().all(|v| *v <= 10));
+        let dark = |y: usize| px[y * w * 4..(y + 1) * w * 4].as_chunks::<4>().0.iter().all(|p| p[..3].iter().all(|v| *v <= 10));
         let limit = h / 4;
         let top = (0..limit).take_while(|y| dark(*y)).count();
         let bottom = (0..limit).take_while(|y| dark(h - 1 - *y)).count();

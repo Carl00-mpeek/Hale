@@ -15,7 +15,7 @@ fn entry(out: &mut Vec<u8>, kind: u16, id: u16, data: &[u8]) {
     out.extend(0u16.to_le_bytes()); // dil
     out.extend([0u8; 8]);
     out.extend(data);
-    while out.len() % 4 != 0 {
+    while !out.len().is_multiple_of(4) {
         out.push(0);
     }
 }
