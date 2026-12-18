@@ -562,6 +562,23 @@ mod tests {
         assert_eq!(few.placed(), few.total());
     }
 
+    /// Ekran boyu değişince LED araları mm olarak aynı kalır, bölgeler yeni boya göre hesaplanır.
+    #[test]
+    fn screen_size_keeps_spacing() {
+        let mut l = Layout::new(60, P60, S24);
+        l.set_manual(true);
+        for k in 5..28 {
+            let k = k as f32 / 10.0;
+            let d = l.remake(P60, (S24.0 * k, S24.1 * k));
+            (1..60).for_each(|i| assert!((d.distance(i) - P60).abs() < 0.05));
+            assert!(d.zones().iter().all(|z| z.x >= 0.0 && z.x + z.w <= 1.001 && z.y >= 0.0 && z.y + z.h <= 1.001));
+            let bottom = (0..60).find(|i| d.place(*i).edge == Edge::Bottom).unwrap();
+            assert!((d.zones()[bottom].w - P60 / (S24.0 * k)).abs() < 0.0001);
+            let (a, b) = (l.place(0), d.place(0));
+            assert!(a.edge == b.edge && (a.at - b.at).abs() < 0.001);
+        }
+    }
+
     #[test]
     fn zones_import() {
         let l = Layout::new(60, P60, S24);

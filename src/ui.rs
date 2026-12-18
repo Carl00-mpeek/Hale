@@ -36,12 +36,12 @@ const SET_Y: f32 = 274.0;
 const SET_H: f32 = 38.0;
 /// Yerleşim sayfası: üstte hazır/elle seçimi, altında satırlar.
 const WAYS: Rect = rect(PAD, 264.0, INNER, 34.0);
-const LAY_Y: f32 = 304.0;
-const LAY_H: f32 = 34.0;
-const PITCH_TRACK: Rect = rect(PAD, 405.0, INNER, 6.0);
-const READY: Rect = rect(PAD, 434.0, INNER / 2.0 - 5.0, 34.0);
-const FLIP: Rect = rect(PAD + INNER / 2.0 + 5.0, 434.0, INNER / 2.0 - 5.0, 34.0);
-const FOLLOW: Rect = rect(PAD, 476.0, INNER, 30.0);
+const LAY_Y: f32 = 300.0;
+const LAY_H: f32 = 31.0;
+const PITCH_TRACK: Rect = rect(PAD, 420.0, INNER, 6.0);
+const READY: Rect = rect(PAD, 442.0, INNER / 2.0 - 5.0, 32.0);
+const FLIP: Rect = rect(PAD + INNER / 2.0 + 5.0, 442.0, INNER / 2.0 - 5.0, 32.0);
+const FOLLOW: Rect = rect(PAD, 479.0, INNER, 30.0);
 const SMALL_TRACK: Rect = rect(W - PAD - 156.0, 0.0, 100.0, 4.0);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -154,6 +154,9 @@ pub struct Ui {
     /// LED işaretlerinin önizlemedeki yeri.
     dots: Vec<[Anim; 2]>,
     grab: Option<Grab>,
+    /// Ekran boyu adımlanırken ilk ve son dizilim. Hep ilkinden hesaplanır ki
+    /// boyu büyütüp geri almak LED'leri yerinden oynatmasın.
+    resized: Option<(Layout, Layout)>,
     /// Aralık sürüklenirken başlangıçtaki yerleşim; ileri geri gitmek biçimi bozmaz.
     base: Option<Layout>,
     test: Vec<[f32; 3]>,
@@ -202,6 +205,7 @@ impl Ui {
             dots: Vec::new(),
             grab: None,
             base: None,
+            resized: None,
             test: Vec::new(),
             pulse: 0.0,
             tick: 0.0,
@@ -381,6 +385,23 @@ impl Ui {
         }
     }
 
+    /// Ekran boyunu onda bir inç adımlarla değiştirir; en boy oranı korunur.
+    fn add_inches(&mut self, d: i32) {
+        let now = self.cfg.layout.clone();
+        let from = match self.resized.take() {
+            Some((from, last)) if last == now => from,
+            _ => now.clone(),
+        };
+        let to = ((inches(now.size) * 10.0).round() + d as f32).clamp(100.0, 650.0) / 10.0;
+        let k = to / inches(from.size);
+        let mut l = from.remake(from.pitch, (from.size.0 * k, from.size.1 * k));
+        if (k - 1.0).abs() < 0.001 {
+            l = from.clone();
+        }
+        self.resized = Some((from, l.clone()));
+        self.set_layout(l);
+    }
+
     fn draw_stroke(&mut self, p: (f32, f32)) {
         let Some(i) = self.slot_at(p, f32::MAX) else { return };
         let Some(s) = &mut self.stroke else { return };
@@ -478,7 +499,7 @@ impl Ui {
     }
 
     fn lay_rects(row: usize) -> (Rect, Rect) {
-        let y = LAY_Y + row as f32 * LAY_H + 2.0;
+        let y = LAY_Y + row as f32 * LAY_H + 0.5;
         (rect(W - PAD - 142.0, y, 30.0, 30.0), rect(W - PAD - 30.0, y, 30.0, 30.0))
     }
 
@@ -507,15 +528,11 @@ impl Ui {
             } else if let Some(i) = self.slot_at(p, 18.0) {
                 return Hit::Slot(i);
             }
-            for row in 0..2 {
+            for row in 0..2 + manual as usize {
                 let (a, b) = Ui::lay_rects(row);
                 for (r, d) in [(a, -1), (b, 1)] {
                     if r.has(p) {
-                        return match (row, manual) {
-                            (0, _) => Hit::Count(d),
-                            (_, true) => Hit::Gap(d),
-                            _ => Hit::Inch(d),
-                        };
+                        return [Hit::Count(d), Hit::Inch(d), Hit::Gap(d)][row];
                     }
                 }
             }
@@ -619,11 +636,8 @@ impl Ui {
                 self.add_leds(d);
             }
             Hit::Inch(d) => {
-                let l = &self.cfg.layout;
-                let now = l.size.0.hypot(l.size.1) / 25.4;
-                let to = ((now * 2.0).round() + d as f32).clamp(20.0, 130.0) / 2.0;
-                let l = l.remake(l.pitch, (l.size.0 * to / now, l.size.1 * to / now));
-                self.set_layout(l);
+                self.held = 0.0;
+                self.add_inches(d);
             }
             Hit::Pitch => {
                 self.base = Some(self.cfg.layout.clone());
@@ -770,7 +784,10 @@ impl Ui {
         if self.view == View::Layout && row(0).has(p) {
             self.add_leds(d);
             self.cfg.save();
-        } else if manual && row(1).has(p) {
+        } else if self.view == View::Layout && row(1).has(p) {
+            self.add_inches(d);
+            self.cfg.save();
+        } else if manual && row(2).has(p) {
             self.nudge(d);
             self.cfg.save();
         } else if manual && self.mon().grow(18.0).has(p) {
@@ -811,13 +828,14 @@ impl Ui {
         }
 
         if self.view == View::Layout {
-            if let Hit::Count(d) | Hit::Gap(d) = self.press {
+            if let Hit::Count(d) | Hit::Inch(d) | Hit::Gap(d) = self.press {
                 // Basılı tutunca saymaya devam eder.
                 self.held += dt;
                 if self.held > 0.4 {
                     self.held -= 0.04;
                     match self.press {
                         Hit::Count(_) => self.add_leds(d),
+                        Hit::Inch(_) => self.add_inches(d),
                         _ => self.nudge(d),
                     }
                 }
@@ -1114,35 +1132,44 @@ impl Ui {
         // Seçime göre değişen satırlar birbirinin içinden geçer.
         let swap = (2.0 * hand - 1.0).abs();
         let manual = hand >= 0.5;
-        let inches = l.size.0.hypot(l.size.1) / 25.4;
-        let second = match (manual, self.sel.min(l.count - 1)) {
-            (false, _) => ("Monitör boyu".into(), format!("{inches:.1} inç").replace('.', ",")),
+        let third = match (manual, self.sel.min(l.count - 1)) {
+            (false, _) => {
+                let (strip, around) = (l.placed() as f32 * l.pitch, 2.0 * (l.size.0 + l.size.1));
+                let text = format!("{:.2} m, çevre {:.2} m", strip / 1000.0, around / 1000.0);
+                ("Şeridin uzunluğu".into(), text.replace('.', ","))
+            }
             (_, 0) => ("1. LED, şeridin başı".into(), "–".into()),
             (_, i) if i < l.hand.len() => (format!("{i} ile {} arası", i + 1), cm(l.distance(i))),
             _ => Default::default(),
         };
-        let rows = [("LED sayısı".to_string(), l.count.to_string()), second];
+        let size = format!("{:.1} inç", inches(l.size)).replace('.', ",");
+        let rows = [("LED sayısı".to_string(), l.count.to_string()), ("Ekran boyu".to_string(), size), third];
+        let page = g.alpha;
         for (row, (name, value)) in rows.iter().enumerate() {
             let y = LAY_Y + row as f32 * LAY_H;
-            let show = if row == 1 { swap } else { 1.0 };
-            g.text(name, rect(PAD + dx, y, 170.0, LAY_H), Font::Body, Align::Left, TEXT.a(show));
+            g.alpha = if row == 2 { page * swap } else { page };
+            g.text(name, rect(PAD + dx, y, 170.0, LAY_H), Font::Body, Align::Left, TEXT);
+            if row == 2 && !manual {
+                g.text(value, rect(PAD + dx, y, INNER, LAY_H), Font::Body, Align::Right, DIM);
+                continue;
+            }
             let (a, b) = Ui::lay_rects(row);
+            if row == 1 {
+                let real = format!("{:.1} × {:.1} cm", l.size.0 / 10.0, l.size.1 / 10.0).replace('.', ",");
+                g.text(&real, rect(PAD + dx, y, a.x - PAD - 8.0, LAY_H), Font::Small, Align::Right, DIM);
+            }
             for (r, d, glyph) in [(a, -1, "\u{E738}"), (b, 1, "\u{E710}")] {
-                let hit = match (row, manual) {
-                    (0, _) => Hit::Count(d),
-                    (_, true) => Hit::Gap(d),
-                    _ => Hit::Inch(d),
-                };
+                let hit = [Hit::Count(d), Hit::Inch(d), Hit::Gap(d)][row];
                 self.icon_button(g, rect(r.x + dx, r.y, r.w, r.h), hit, glyph, false);
             }
             let r = rect(a.x + 30.0 + dx, y, b.x - a.x - 30.0, LAY_H);
-            g.text(value, r, Font::Body, Align::Center, TEXT.a(show));
+            g.text(value, r, Font::Body, Align::Center, TEXT);
         }
-
+        g.alpha = page;
         let t = rect(PITCH_TRACK.x + dx, PITCH_TRACK.y, PITCH_TRACK.w, PITCH_TRACK.h);
-        g.text("Gerçek LED aralığı", rect(t.x, t.y - 27.0, 170.0, 20.0), Font::Body, Align::Left, TEXT);
+        g.text("Gerçek LED aralığı", rect(t.x, t.y - 25.0, 170.0, 20.0), Font::Body, Align::Left, TEXT);
         let real = format!("{}, metrede {:.0}", cm(l.pitch), 1000.0 / l.pitch);
-        g.text(&real, rect(t.x + t.w - 200.0, t.y - 27.0, 200.0, 20.0), Font::Body, Align::Right, DIM);
+        g.text(&real, rect(t.x + t.w - 200.0, t.y - 25.0, 200.0, 20.0), Font::Body, Align::Right, DIM);
         self.slider(g, t, self.pitch.v, self.pressed(Hit::Pitch), accent, None);
         // Piyasadaki şeritlerin aralıkları; kaydırıcı bunlara oturur.
         for d in DENSITIES {
@@ -1174,7 +1201,7 @@ impl Ui {
         };
         let turn = if l.cw { "saat yönünde" } else { "saat yönünün tersine" };
         let note = format!("İlk LED {} kenarda, şerit {turn} ilerliyor", side(l.slot(l.start).edge));
-        let r = rect(PAD + dx, 481.0, INNER, 20.0);
+        let r = rect(PAD + dx, 484.0, INNER, 20.0);
         g.text(&note, r, Font::Small, Align::Center, DIM.a(swap));
     }
 
@@ -1294,6 +1321,11 @@ struct Bar {
     show: f32,
     /// Ekranın üzerine konmuş; monitörden sonra çizilir.
     inside: bool,
+}
+
+/// Ekranın köşegeni.
+fn inches(size: (f32, f32)) -> f32 {
+    size.0.hypot(size.1) / 25.4
 }
 
 fn cm(mm: f32) -> String {
