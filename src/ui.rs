@@ -34,9 +34,14 @@ const ROWS_Y: f32 = 336.0;
 const ROW_H: f32 = 56.0;
 const SET_Y: f32 = 274.0;
 const SET_H: f32 = 38.0;
-const PITCH_TRACK: Rect = rect(PAD, 387.0, INNER, 6.0);
-const READY: Rect = rect(PAD, 426.0, INNER / 2.0 - 5.0, 38.0);
-const FLIP: Rect = rect(PAD + INNER / 2.0 + 5.0, 426.0, INNER / 2.0 - 5.0, 38.0);
+/// Yerleşim sayfası: üstte hazır/elle seçimi, altında satırlar.
+const WAYS: Rect = rect(PAD, 264.0, INNER, 34.0);
+const LAY_Y: f32 = 304.0;
+const LAY_H: f32 = 34.0;
+const PITCH_TRACK: Rect = rect(PAD, 405.0, INNER, 6.0);
+const READY: Rect = rect(PAD, 434.0, INNER / 2.0 - 5.0, 34.0);
+const FLIP: Rect = rect(PAD + INNER / 2.0 + 5.0, 434.0, INNER / 2.0 - 5.0, 34.0);
+const FOLLOW: Rect = rect(PAD, 476.0, INNER, 30.0);
 const SMALL_TRACK: Rect = rect(W - PAD - 156.0, 0.0, 100.0, 4.0);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -58,6 +63,14 @@ pub enum Hit {
     Pitch,
     Ready,
     Flip,
+    /// Hazır dizilim (0) ya da elle dizme (1).
+    Way(usize),
+    /// Elle dizmede şeridin LED'i.
+    Led(usize),
+    Gap(i32),
+    Follow,
+    /// Elle dizerken boş yer: seçimi bırakır.
+    Away,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -75,6 +88,15 @@ struct Stroke {
     moved: bool,
     /// Bu çizimde konan LED'ler; yenilerine yer açmak için geri alınmaz.
     keep: Vec<bool>,
+}
+
+/// Elle dizmede tutulan LED.
+struct Grab {
+    base: Layout,
+    from: (f32, f32),
+    /// İmlecin LED'e göre yeri.
+    off: (f32, f32),
+    moved: bool,
 }
 
 pub enum Action {
@@ -123,6 +145,15 @@ pub struct Ui {
     /// Her yuvanın yanıklığı.
     marks: Vec<Anim>,
     stroke: Option<Stroke>,
+    /// Elle dizme: seçili LED, seçimin şeritte tek başına parlaması, sonrakilerin kayması.
+    sel: usize,
+    solo: bool,
+    follow: bool,
+    follow_on: Anim,
+    hand: Anim,
+    /// LED işaretlerinin önizlemedeki yeri.
+    dots: Vec<[Anim; 2]>,
+    grab: Option<Grab>,
     /// Aralık sürüklenirken başlangıçtaki yerleşim; ileri geri gitmek biçimi bozmaz.
     base: Option<Layout>,
     test: Vec<[f32; 3]>,
@@ -163,6 +194,13 @@ impl Ui {
             edit: Anim::at(arrange as u8 as f32),
             marks: Vec::new(),
             stroke: None,
+            sel: 0,
+            solo: false,
+            follow: true,
+            follow_on: Anim::at(1.0),
+            hand: Anim::at(cfg.layout.manual as u8 as f32),
+            dots: Vec::new(),
+            grab: None,
             base: None,
             test: Vec::new(),
             pulse: 0.0,
@@ -212,6 +250,7 @@ impl Ui {
         self.view = to;
         self.page.to = 1.0;
         self.edit.to = (to == View::Layout) as u8 as f32;
+        self.solo = false;
         if to != View::Layout {
             self.hidden();
         }
@@ -228,6 +267,13 @@ impl Ui {
     /// Noktaya en yakın yuva; ekranın ortalarındaysa hiçbiri.
     fn slot_at(&self, p: (f32, f32), reach: f32) -> Option<usize> {
         let m = self.mon();
+        let (s, d, inside) = self.project(p);
+        (d <= if inside { m.w.min(m.h) * 0.3 } else { reach }).then(|| self.cfg.layout.nearest(s))
+    }
+
+    /// Noktaya en yakın kenar yeri, uzaklığı ve noktanın ekranın içinde olup olmadığı.
+    fn project(&self, p: (f32, f32)) -> (Slot, f32, bool) {
+        let m = self.mon();
         let (x, y) = ((p.0 - m.x) / m.w, (p.1 - m.y) / m.h);
         let (cx, cy) = (p.0.clamp(m.x, m.x + m.w), p.1.clamp(m.y, m.y + m.h));
         // Kenarın kendisine olan uzaklık: köşelerin dışında da doğru kenarı seçer.
@@ -237,13 +283,83 @@ impl Ui {
             (Edge::Bottom, (p.0 - cx).hypot(p.1 - m.y - m.h), x),
             (Edge::Left, (p.0 - m.x).hypot(p.1 - cy), y),
         ];
-        let (edge, d, at) = sides.into_iter().min_by(|a, b| a.1.total_cmp(&b.1))?;
+        let near = sides.into_iter().reduce(|a, b| if b.1 < a.1 { b } else { a });
+        let (edge, d, at) = near.unwrap_or((Edge::Bottom, 0.0, 0.5));
         let inside = (0.0..1.0).contains(&x) && (0.0..1.0).contains(&y);
-        (d <= if inside { m.w.min(m.h) * 0.3 } else { reach })
-            .then(|| self.cfg.layout.nearest(Slot { edge, at: at.clamp(0.0, 1.0) }))
+        (Slot { edge, at: at.clamp(0.0, 1.0) }, d, inside)
     }
 
+    /// Önizlemede bir milimetre.
+    fn scale(&self) -> f32 {
+        self.mon().w / self.cfg.layout.size.0
+    }
+
+    /// Elle dizilen LED'in önizlemedeki yeri. Kenardakiler ekranın hemen dışında durur.
+    fn led_px(&self, i: usize) -> (f32, f32) {
+        let l = &self.cfg.layout;
+        let depth = l.hand[i].depth;
+        spot(self.mon(), l.place(i), if depth > 0.0 { -depth * self.scale() } else { 7.0 })
+    }
+
+    fn led_at(&self, p: (f32, f32)) -> Option<usize> {
+        let far = |i: &usize| {
+            let (x, y) = self.led_px(*i);
+            (p.0 - x).hypot(p.1 - y)
+        };
+        let near = (0..self.cfg.layout.hand.len()).min_by(|a, b| far(a).total_cmp(&far(b)));
+        near.filter(|i| far(i) < 13.0)
+    }
+
+    fn set_manual(&mut self, on: bool) {
+        let mut l = self.cfg.layout.clone();
+        if l.manual == on {
+            return;
+        }
+        l.set_manual(on);
+        if on && self.hand.v < 0.05 {
+            // İşaretler hazır dizilimdeki yerlerinden kalkıp yerlerine kayar.
+            let mon = self.mon();
+            let from = l.chain().into_iter().map(|i| spot(mon, l.slot(i), 7.0));
+            self.dots = from.map(|(x, y)| [Anim::at(x), Anim::at(y)]).collect();
+        }
+        self.hand.to = on as u8 as f32;
+        self.solo = false;
+        self.set_layout(l);
+    }
+
+    fn select(&mut self, i: usize) {
+        self.sel = i;
+        self.solo = true;
+        self.dirty = true;
+    }
+
+    fn nudge(&mut self, d: i32) {
+        let mut l = self.cfg.layout.clone();
+        l.nudge(self.sel, d as f32, self.follow);
+        self.solo = true;
+        self.set_layout(l);
+    }
+
+    fn move_led(&mut self, p: (f32, f32)) {
+        let k = self.scale();
+        let q = self.grab.as_ref().map_or(p, |g| (p.0 - g.off.0, p.1 - g.off.1));
+        let (s, d, inside) = self.project(q);
+        let Some(g) = &mut self.grab else { return };
+        // Tıklarken elin titremesi LED'i oynatmaz.
+        if !g.moved && (p.0 - g.from.0).hypot(p.1 - g.from.1) < 3.0 {
+            return;
+        }
+        g.moved = true;
+        let mut l = g.base.clone();
+
+        let to = l.led(s, if inside { d / k } else { 0.0 });
+        l.move_led(self.sel, to, self.follow, (3.0 / k).min(l.pitch * 0.35));
+        self.set_layout(l);
+    }
+
+
     fn set_layout(&mut self, l: Layout) {
+        self.sel = self.sel.min(l.count - 1);
         self.pitch.to = pitch_to_t(l.pitch);
         self.cfg.set_layout(l);
         self.apply();
@@ -251,7 +367,7 @@ impl Ui {
 
     fn add_leds(&mut self, d: i32) {
         let mut l = self.cfg.layout.clone();
-        let most = l.total().min(MAX_COUNT).max(l.count);
+        let most = if l.manual { MAX_COUNT } else { l.total().min(MAX_COUNT).max(l.count) };
         l.set_count((l.count as i32 + d).clamp(1, most as i32) as usize);
         self.set_layout(l);
     }
@@ -299,19 +415,31 @@ impl Ui {
     /// ilk LED beyaz ve zincir boyunca akan bir parlama.
     fn update_test(&mut self, dt: f32) {
         let l = &self.cfg.layout;
-        let chain = l.chain();
-        let n = chain.len() as f32;
+        // Şerit sırasıyla her LED'in kenarı ve beyaz yanıp yanmadığı.
+        let leds: Vec<(Edge, bool)> = if l.manual {
+            let white = |i| if self.solo { i == self.sel } else { i == 0 || self.hover == Hit::Led(i) };
+            (0..l.hand.len()).map(|i| (l.place(i).edge, white(i))).collect()
+        } else {
+            let chain = l.chain().into_iter().enumerate();
+            chain.map(|(k, i)| (l.slot(i).edge, k == 0 || self.hover == Hit::Slot(i))).collect()
+        };
+        let n = leds.len() as f32;
         self.pulse = (self.pulse + dt * (n / 2.5).max(12.0)) % (n + 12.0);
-        let test: Vec<_> = chain
+        let solo = l.manual && self.solo;
+        let test: Vec<_> = leds
             .iter()
             .enumerate()
-            .map(|(k, i)| {
-                if k == 0 || self.hover == Hit::Slot(*i) {
+            .map(|(k, (edge, white))| {
+                if *white {
                     return [1.0; 3];
+                }
+                // Seçili LED şeritte bir bakışta bulunsun: diğerleri kısılır, akış durur.
+                if solo {
+                    return edge_color(*edge).map(|v| v * 0.12);
                 }
                 let back = self.pulse - k as f32;
                 let hot = if back < 0.0 { (1.0 + back).max(0.0) } else { (1.0 - back / 8.0).max(0.0) };
-                edge_color(l.slot(*i).edge).map(|v| v + (v + 0.35).min(1.0 - v) * hot)
+                edge_color(*edge).map(|v| v + (v + 0.35).min(1.0 - v) * hot)
             })
             .collect();
         self.test.clone_from(&test);
@@ -349,6 +477,11 @@ impl Ui {
         (rect(W - PAD - 142.0, y, 30.0, 30.0), rect(W - PAD - 30.0, y, 30.0, 30.0))
     }
 
+    fn lay_rects(row: usize) -> (Rect, Rect) {
+        let y = LAY_Y + row as f32 * LAY_H + 2.0;
+        (rect(W - PAD - 142.0, y, 30.0, 30.0), rect(W - PAD - 30.0, y, 30.0, 30.0))
+    }
+
     fn hit(&self, p: (f32, f32)) -> Hit {
         if CLOSE.has(p) {
             return Hit::Close;
@@ -360,16 +493,34 @@ impl Ui {
             return Hit::Place;
         }
         if self.view == View::Layout {
-            if let Some(i) = self.slot_at(p, 18.0) {
+            let manual = self.cfg.layout.manual;
+            if WAYS.has(p) {
+                return Hit::Way((p.0 > W / 2.0) as usize);
+            }
+            if manual {
+                if let Some(i) = self.led_at(p) {
+                    return Hit::Led(i);
+                }
+                if self.mon().grow(18.0).has(p) {
+                    return Hit::Away;
+                }
+            } else if let Some(i) = self.slot_at(p, 18.0) {
                 return Hit::Slot(i);
             }
             for row in 0..2 {
-                let (a, b) = Ui::step_rects(row);
+                let (a, b) = Ui::lay_rects(row);
                 for (r, d) in [(a, -1), (b, 1)] {
                     if r.has(p) {
-                        return if row == 0 { Hit::Count(d) } else { Hit::Inch(d) };
+                        return match (row, manual) {
+                            (0, _) => Hit::Count(d),
+                            (_, true) => Hit::Gap(d),
+                            _ => Hit::Inch(d),
+                        };
                     }
                 }
+            }
+            if manual && FOLLOW.has(p) {
+                return Hit::Follow;
             }
             return [(PITCH_TRACK.grow(12.0), Hit::Pitch), (READY, Hit::Ready), (FLIP, Hit::Flip)]
                 .into_iter()
@@ -443,6 +594,26 @@ impl Ui {
                 }
                 self.stroke = Some(Stroke { from: p, last: i, erase, moved: !erase, keep });
             }
+            Hit::Way(i) => self.set_manual(i == 1),
+            Hit::Led(i) => {
+                let (x, y) = self.led_px(i);
+                self.grab = Some(Grab {
+                    base: self.cfg.layout.clone(),
+                    from: p,
+                    off: (p.0 - x, p.1 - y),
+                    moved: false,
+                });
+                self.select(i);
+            }
+            Hit::Gap(d) => {
+                self.held = 0.0;
+                self.nudge(d);
+            }
+            Hit::Follow => {
+                self.follow = !self.follow;
+                self.follow_on.to = self.follow as u8 as f32;
+            }
+            Hit::Away => self.solo = false,
             Hit::Count(d) => {
                 self.held = 0.0;
                 self.add_leds(d);
@@ -458,18 +629,28 @@ impl Ui {
                 self.base = Some(self.cfg.layout.clone());
                 self.drag(p);
             }
+            Hit::Ready if self.cfg.layout.manual => {
+                let mut l = self.cfg.layout.clone();
+                l.even();
+                self.solo = false;
+                self.set_layout(l);
+            }
             Hit::Ready => {
                 let l = &self.cfg.layout;
                 let mut new = Layout::new(l.count, l.pitch, l.size);
                 if l.cw {
                     new.flip();
                 }
+                new.hand.clone_from(&l.hand);
                 self.set_layout(new);
             }
             Hit::Flip => {
                 let mut l = self.cfg.layout.clone();
                 l.flip();
                 self.pulse = 0.0;
+                // Seçili LED yerinde kalır, numarası değişir; işaretler de.
+                self.sel = l.count - 1 - self.sel.min(l.count - 1);
+                self.dots.reverse();
                 self.set_layout(l);
             }
             Hit::Power => self.toggle_power(),
@@ -522,6 +703,7 @@ impl Ui {
         let x = p.0;
         match self.press {
             Hit::Slot(_) => return self.draw_stroke(p),
+            Hit::Led(_) => return self.move_led(p),
             Hit::Pitch => return self.set_pitch(t_to_pitch((x - PITCH_TRACK.x) / PITCH_TRACK.w)),
             Hit::Slider(i) => {
                 let t = Ui::track(i);
@@ -559,6 +741,7 @@ impl Ui {
         self.push.to = 0.0;
         self.dirty = true;
         self.base = None;
+        self.grab = None;
         if let Some(s) = self.stroke.take() {
             // Sürüklemeden tıklanan LED zincirin başı olur.
             if !s.moved && p.0 >= 0.0 {
@@ -581,10 +764,19 @@ impl Ui {
         if self.press != Hit::None {
             return;
         }
-        let row = |r: usize| rect(PAD, SET_Y + r as f32 * SET_H, INNER, SET_H);
+        let row = |r: usize| rect(PAD, LAY_Y + r as f32 * LAY_H, INNER, LAY_H);
+        let d = notches.signum() as i32;
+        let manual = self.view == View::Layout && self.cfg.layout.manual;
         if self.view == View::Layout && row(0).has(p) {
-            self.add_leds(notches.signum() as i32);
+            self.add_leds(d);
             self.cfg.save();
+        } else if manual && row(1).has(p) {
+            self.nudge(d);
+            self.cfg.save();
+        } else if manual && self.mon().grow(18.0).has(p) {
+            // Monitörün üzerinde tekerlek şeritte LED LED gezer.
+            let n = self.cfg.layout.count as i32;
+            self.select((self.sel as i32 - d).rem_euclid(n) as usize);
         } else if let Hit::Slider(i) = self.hit(p) {
             let v = self.slot(i).1;
             *v = (*v + notches * 0.05).clamp(0.0, 1.0);
@@ -619,12 +811,15 @@ impl Ui {
         }
 
         if self.view == View::Layout {
-            if let Hit::Count(d) = self.press {
+            if let Hit::Count(d) | Hit::Gap(d) = self.press {
                 // Basılı tutunca saymaya devam eder.
                 self.held += dt;
                 if self.held > 0.4 {
                     self.held -= 0.04;
-                    self.add_leds(d);
+                    match self.press {
+                        Hit::Count(_) => self.add_leds(d),
+                        _ => self.nudge(d),
+                    }
                 }
             }
             self.tick += dt;
@@ -640,7 +835,20 @@ impl Ui {
         }
         self.marks.iter_mut().zip(lit).for_each(|(m, b)| m.to = *b as u8 as f32);
 
+        if self.cfg.layout.manual {
+            let n = self.cfg.layout.hand.len();
+            self.dots.truncate(n);
+            for i in 0..n {
+                let (x, y) = self.led_px(i);
+                match self.dots.get_mut(i) {
+                    Some(d) => (d[0].to, d[1].to) = (x, y),
+                    None => self.dots.push([Anim::at(x), Anim::at(y)]),
+                }
+            }
+        }
+
         let mut moving = self.dirty;
+        self.dots.iter_mut().flatten().for_each(|a| moving |= a.step(dt, 48.0));
         self.marks.iter_mut().for_each(|m| moving |= m.step(dt, 24.0));
         for (a, rate) in [
             (&mut self.page, 16.0),
@@ -651,6 +859,8 @@ impl Ui {
             (&mut self.temp, 32.0),
             (&mut self.edit, 14.0),
             (&mut self.pitch, 32.0),
+            (&mut self.hand, 18.0),
+            (&mut self.follow_on, 20.0),
         ] {
             moving |= a.step(dt, rate);
         }
@@ -738,69 +948,140 @@ impl Ui {
         let l = &self.cfg.layout;
         let mon = self.mon();
         let edit = self.edit.v;
-        let chain = l.chain();
-        let mut order = vec![None; l.total()];
-        chain.iter().enumerate().for_each(|(k, i)| order[*i] = Some(k));
-        // Yuvalar ekrandaki gerçek aralıklarıyla durur; işaretler de aralığa göre boylanır.
-        let gap = l.pitch * mon.w / l.size.0;
+        let hand = self.hand.v;
+        let gap = l.pitch * self.scale();
         let long = (gap * 0.72).clamp(1.6, 7.0);
-        for pass in 0..2 {
+        let mix = |k: usize, on: f32| {
+            let live = self.leds.get(k).copied().unwrap_or_default();
+            let test = self.test.get(k).copied().unwrap_or_default();
+            [0, 1, 2].map(|j| (live[j] + (test[j] - live[j]) * edit) * on)
+        };
+        let mut bars = Vec::new();
+        if hand < 1.0 {
+            // Yuvalar ekrandaki gerçek aralıklarıyla durur; işaretler de aralığa göre boylanır.
+            let mut order = vec![None; l.total()];
+            l.chain().iter().enumerate().for_each(|(k, i)| order[*i] = Some(k));
             for (i, at) in order.iter().enumerate() {
                 let on = self.marks.get(i).map_or(0.0, |m| m.v);
                 let s = l.slot(i);
-                let c = match at {
-                    Some(k) => {
-                        let live = self.leds.get(*k).copied().unwrap_or_default();
-                        let test = self.test.get(*k).copied().unwrap_or_default();
-                        [0, 1, 2].map(|j| (live[j] + (test[j] - live[j]) * edit) * on)
-                    }
-                    None => edge_color(s.edge).map(|v| v * on * edit),
-                };
                 let (x, y) = spot(mon, s, 7.0);
-                let peak = c.iter().cloned().fold(0.0, f32::max);
-                if pass == 0 {
-                    if peak > 0.004 {
-                        let full = c.map(|v| v / peak);
-                        g.glow(x, y, 46.0, Rgba::rgb(full).a(0.5 * peak * (gap / 8.3).min(1.0)));
-                    }
-                } else {
-                    let near = if self.hover == Hit::Slot(i) { edit } else { 0.0 };
-                    let (a, b) = (long + 1.5 * near, 3.0 + 3.0 * near);
-                    let (w, h) = if matches!(s.edge, Edge::Left | Edge::Right) { (b, a) } else { (a, b) };
-                    let r = rect(x - w / 2.0, y - h / 2.0, w, h);
-                    let round = w.min(h) / 2.0;
-                    let empty = 0.10 * on.max(edit) + 0.06 * edit + 0.4 * near;
-                    g.fill(r, round, Rgba(1.0, 1.0, 1.0, empty));
-                    g.fill(r, round, Rgba::rgb(c.map(|v| v + 0.25 * peak)).a(peak.sqrt()));
-                    // Düzenlerken dolu yuva, parlamanın içinde de boş yuvadan açıkça ayrılsın.
-                    if edit > 0.0 && peak > 0.004 {
-                        g.fill(r, round, Rgba::rgb(c.map(|v| 0.5 + 0.5 * v / peak)).a(0.85 * on * edit));
-                    }
-                }
+                bars.push(Bar {
+                    x,
+                    y,
+                    tall: matches!(s.edge, Edge::Left | Edge::Right),
+                    color: at.map_or_else(|| edge_color(s.edge).map(|v| v * on * edit), |k| mix(k, on)),
+                    on,
+                    near: if self.hover == Hit::Slot(i) { edit } else { 0.0 },
+                    show: 1.0 - hand,
+                    inside: false,
+                });
             }
         }
+        if hand > 0.0 {
+            for (i, (d, led)) in self.dots.iter().zip(&l.hand).enumerate() {
+                let picked = self.solo && i == self.sel;
+                bars.push(Bar {
+                    x: d[0].v,
+                    y: d[1].v,
+                    tall: matches!(l.place(i).edge, Edge::Left | Edge::Right),
+                    color: mix(i, 1.0),
+                    on: 1.0,
+                    near: if picked || self.hover == Hit::Led(i) { edit } else { 0.0 },
+                    show: hand,
+                    inside: led.depth > 0.0,
+                });
+            }
+        }
+        let glow = |b: &Bar| {
+            let peak = b.color.iter().cloned().fold(0.0, f32::max);
+            if peak > 0.004 {
+                let full = b.color.map(|v| v / peak);
+                g.glow(b.x, b.y, 46.0, Rgba::rgb(full).a(0.5 * peak * (gap / 8.3).min(1.0) * b.show));
+            }
+        };
+        let mark = |b: &Bar| {
+            let peak = b.color.iter().cloned().fold(0.0, f32::max);
+            let (p, q) = (long + 1.5 * b.near, 3.0 + 3.0 * b.near);
+            let (w, h) = if b.tall { (q, p) } else { (p, q) };
+            let r = rect(b.x - w / 2.0, b.y - h / 2.0, w, h);
+            let round = w.min(h) / 2.0;
+            let empty = 0.10 * b.on.max(edit) + 0.06 * edit + 0.4 * b.near;
+            g.fill(r, round, Rgba(1.0, 1.0, 1.0, empty * b.show));
+            g.fill(r, round, Rgba::rgb(b.color.map(|v| v + 0.25 * peak)).a(peak.sqrt() * b.show));
+            // Düzenlerken dolu yuva, parlamanın içinde de boş yuvadan açıkça ayrılsın.
+            if edit > 0.0 && peak > 0.004 {
+                g.fill(r, round, Rgba::rgb(b.color.map(|v| 0.5 + 0.5 * v / peak)).a(0.85 * b.on * edit * b.show));
+            }
+        };
+        bars.iter().filter(|b| !b.inside).for_each(glow);
+        bars.iter().filter(|b| !b.inside).for_each(mark);
         g.fill(mon, 10.0, SCREEN);
         g.stroke(mon, 10.0, LINE);
 
         let (cx, cy) = (mon.x + mon.w / 2.0, mon.y + mon.h / 2.0);
         if edit > 0.0 {
-            let (x, y) = spot(mon, l.slot(l.start), 20.0);
-            g.text("1", rect(x - 10.0, y - 10.0, 20.0, 20.0), Font::Small, Align::Center, TEXT.a(edit));
-            let placed = l.placed();
-            let title = if placed == l.count {
-                format!("{placed} LED yerleşti")
-            } else {
-                format!("{placed} / {} LED yerleşti", l.count)
+            let number = |n: usize, (x, y): (f32, f32), c: Rgba| {
+                g.text(&n.to_string(), rect(x - 14.0, y - 10.0, 28.0, 20.0), Font::Small, Align::Center, c)
             };
             let line = |dy: f32| rect(cx - MON.w / 2.0, cy + dy, MON.w, 20.0);
             let narrow = mon.w < 180.0; // dik duran ekran
-            let title = if narrow { format!("{placed} / {}", l.count) } else { title };
-            g.text(&title, line(if narrow { -10.0 } else { -32.0 }), Font::Title, Align::Center, TEXT.a(edit));
+            let (title, one, two);
+            if hand < 0.5 {
+                number(1, spot(mon, l.slot(l.start), 20.0), TEXT.a(edit));
+                let placed = l.placed();
+                title = match (narrow, placed == l.count) {
+                    (true, _) => format!("{placed} / {}", l.count),
+                    (_, true) => format!("{placed} LED yerleşti"),
+                    _ => format!("{placed} / {} LED yerleşti", l.count),
+                };
+                one = "Basılı tutup kenarda sürükle".into();
+                two = "Tıkladığın LED ilk LED olur";
+            } else {
+                let tag = |i: usize, c: Rgba| {
+                    let (Some(d), Some(led)) = (self.dots.get(i), l.hand.get(i)) else { return };
+                    let out = if led.depth > 0.0 { 14.0 } else { 13.0 };
+                    let (dx, dy) = match l.place(i).edge {
+                        Edge::Top => (0.0, -out),
+                        Edge::Right => (out, 0.0),
+                        Edge::Bottom => (0.0, out),
+                        Edge::Left => (-out, 0.0),
+                    };
+                    number(i + 1, (d[0].v + dx, d[1].v + dy), c);
+                };
+                let apart = (self.dots.first().zip(self.dots.get(self.sel)))
+                    .is_some_and(|(a, b)| (a[0].v - b[0].v).hypot(a[1].v - b[1].v) > 20.0);
+                if self.solo {
+                    tag(self.sel, TEXT.a(edit));
+                }
+                if !self.solo || apart {
+                    tag(0, if self.solo { DIM } else { TEXT }.a(edit));
+                }
+                if self.solo {
+                    title = format!("{}. LED", self.sel + 1);
+                    one = match self.sel {
+                        0 => "Şeridin başı".into(),
+                        i => format!("Önceki LED'e {}", cm(l.distance(i))),
+                    };
+                    two = "Şeritte beyaz yanan bu";
+                } else {
+                    title = format!("{} LED", l.count);
+                    one = "Tıkladığın LED şeritte yanar".into();
+                    two = "Tutup istediğin yere sürükle";
+                }
+            }
+            // Ekranın ortasına konan LED yazının altında kalmasın: yaklaştıkça yazı solar.
+            let clear = (self.dots.iter().zip(&l.hand)).filter(|(_, led)| led.depth > 0.0).fold(1.0, |m: f32, (d, _)| {
+                let far = ((d[0].v - cx).abs() - 88.0).max((d[1].v - cy).abs() - 38.0);
+                m.min((far / 12.0).clamp(0.12, 1.0))
+            });
+            let ink = edit * (2.0 * hand - 1.0).abs() * (1.0 - hand * (1.0 - clear));
+            g.text(&title, line(if narrow { -10.0 } else { -32.0 }), Font::Title, Align::Center, TEXT.a(ink));
             if !narrow {
-                g.text("Basılı tutup kenarda sürükle", line(-5.0), Font::Small, Align::Center, DIM.a(edit));
-                g.text("Tıkladığın LED ilk LED olur", line(13.0), Font::Small, Align::Center, DIM.a(edit));
+                g.text(&one, line(-5.0), Font::Small, Align::Center, DIM.a(ink));
+                g.text(two, line(13.0), Font::Small, Align::Center, DIM.a(ink));
             }
         }
+        bars.iter().filter(|b| b.inside).for_each(mark);
         if edit < 1.0 {
             let show = 1.0 - edit;
             let on = self.power.v;
@@ -816,26 +1097,52 @@ impl Ui {
         }
     }
 
-    fn draw_layout(&self, g: &Gfx, accent: Rgba, dx: f32) {
+    fn draw_layout(&self, g: &mut Gfx, accent: Rgba, dx: f32) {
         let l = &self.cfg.layout;
-        let comma = |s: String| s.replace('.', ",");
+        let hand = self.hand.v;
+        let tabs = rect(WAYS.x + dx, WAYS.y, WAYS.w, WAYS.h);
+        g.fill(tabs, 12.0, Rgba(1.0, 1.0, 1.0, 0.05));
+        let tw = (tabs.w - 6.0) / 2.0;
+        g.fill(rect(tabs.x + 3.0 + tw * hand, tabs.y + 3.0, tw, tabs.h - 6.0), 9.0, Rgba(1.0, 1.0, 1.0, 0.11));
+        for (i, name) in ["Hazır dizilim", "Elle diz"].into_iter().enumerate() {
+            let near = if self.hover == Hit::Way(i) { 1.0 } else { 1.0 - (hand - i as f32).abs() };
+            let r = rect(tabs.x + 3.0 + tw * i as f32, tabs.y, tw, tabs.h);
+            g.text(name, r, Font::Body, Align::Center, DIM);
+            g.text(name, r, Font::Body, Align::Center, TEXT.a(near));
+        }
+
+        // Seçime göre değişen satırlar birbirinin içinden geçer.
+        let swap = (2.0 * hand - 1.0).abs();
+        let manual = hand >= 0.5;
         let inches = l.size.0.hypot(l.size.1) / 25.4;
-        let rows = [("LED sayısı", l.count.to_string()), ("Monitör boyu", comma(format!("{inches:.1} inç")))];
-        for (row, (name, value)) in rows.into_iter().enumerate() {
-            let y = SET_Y + row as f32 * SET_H;
-            g.text(name, rect(PAD + dx, y, 170.0, SET_H), Font::Body, Align::Left, TEXT);
-            let (a, b) = Ui::step_rects(row);
+        let second = match (manual, self.sel.min(l.count - 1)) {
+            (false, _) => ("Monitör boyu".into(), format!("{inches:.1} inç").replace('.', ",")),
+            (_, 0) => ("1. LED, şeridin başı".into(), "–".into()),
+            (_, i) if i < l.hand.len() => (format!("{i} ile {} arası", i + 1), cm(l.distance(i))),
+            _ => Default::default(),
+        };
+        let rows = [("LED sayısı".to_string(), l.count.to_string()), second];
+        for (row, (name, value)) in rows.iter().enumerate() {
+            let y = LAY_Y + row as f32 * LAY_H;
+            let show = if row == 1 { swap } else { 1.0 };
+            g.text(name, rect(PAD + dx, y, 170.0, LAY_H), Font::Body, Align::Left, TEXT.a(show));
+            let (a, b) = Ui::lay_rects(row);
             for (r, d, glyph) in [(a, -1, "\u{E738}"), (b, 1, "\u{E710}")] {
-                let hit = if row == 0 { Hit::Count(d) } else { Hit::Inch(d) };
+                let hit = match (row, manual) {
+                    (0, _) => Hit::Count(d),
+                    (_, true) => Hit::Gap(d),
+                    _ => Hit::Inch(d),
+                };
                 self.icon_button(g, rect(r.x + dx, r.y, r.w, r.h), hit, glyph, false);
             }
-            g.text(&value, rect(a.x + 30.0 + dx, y, b.x - a.x - 30.0, SET_H), Font::Body, Align::Center, TEXT);
+            let r = rect(a.x + 30.0 + dx, y, b.x - a.x - 30.0, LAY_H);
+            g.text(value, r, Font::Body, Align::Center, TEXT.a(show));
         }
 
         let t = rect(PITCH_TRACK.x + dx, PITCH_TRACK.y, PITCH_TRACK.w, PITCH_TRACK.h);
-        g.text("LED aralığı", rect(t.x, t.y - 27.0, 170.0, 20.0), Font::Body, Align::Left, TEXT);
-        let mm = comma(format!("{:.1} mm, metrede {:.0}", l.pitch, 1000.0 / l.pitch));
-        g.text(&mm, rect(t.x + t.w - 200.0, t.y - 27.0, 200.0, 20.0), Font::Body, Align::Right, DIM);
+        g.text("Gerçek LED aralığı", rect(t.x, t.y - 27.0, 170.0, 20.0), Font::Body, Align::Left, TEXT);
+        let real = format!("{}, metrede {:.0}", cm(l.pitch), 1000.0 / l.pitch);
+        g.text(&real, rect(t.x + t.w - 200.0, t.y - 27.0, 200.0, 20.0), Font::Body, Align::Right, DIM);
         self.slider(g, t, self.pitch.v, self.pressed(Hit::Pitch), accent, None);
         // Piyasadaki şeritlerin aralıkları; kaydırıcı bunlara oturur.
         for d in DENSITIES {
@@ -843,10 +1150,21 @@ impl Ui {
             g.fill(rect(x - 0.5, t.y + 13.0, 1.0, 4.0), 0.0, Rgba(1.0, 1.0, 1.0, 0.25));
         }
 
-        for (r, hit, name) in [(READY, Hit::Ready, "Hazır dizilim"), (FLIP, Hit::Flip, "Yönü çevir")] {
+        let first = if manual { "Aralıkları eşitle" } else { "Baştan diz" };
+        for (r, hit, name, show) in [(READY, Hit::Ready, first, swap), (FLIP, Hit::Flip, "Yönü çevir", 1.0)] {
             let r = rect(r.x + dx, r.y, r.w, r.h).grow(-1.5 * self.pressed(hit));
-            g.fill(r, 12.0, Rgba(1.0, 1.0, 1.0, if self.hover == hit { 0.11 } else { 0.06 }));
-            g.text(name, r, Font::Body, Align::Center, TEXT);
+            g.fill(r, 11.0, Rgba(1.0, 1.0, 1.0, if self.hover == hit { 0.11 } else { 0.06 }));
+            g.text(name, r, Font::Body, Align::Center, TEXT.a(show));
+        }
+        if manual {
+            let r = rect(FOLLOW.x + dx, FOLLOW.y, FOLLOW.w, FOLLOW.h);
+            g.text("Sonraki LED'ler de kaysın", r, Font::Body, Align::Left, TEXT.a(swap));
+            let page = g.alpha;
+            g.alpha = page * swap;
+            let r = rect(r.x + r.w - 38.0, r.y + r.h / 2.0 - 11.0, 38.0, 22.0);
+            self.switch(g, r, self.follow_on.v, self.pressed(Hit::Follow), accent);
+            g.alpha = page;
+            return;
         }
         let side = |e| match e {
             Edge::Top => "üst",
@@ -856,9 +1174,16 @@ impl Ui {
         };
         let turn = if l.cw { "saat yönünde" } else { "saat yönünün tersine" };
         let note = format!("İlk LED {} kenarda, şerit {turn} ilerliyor", side(l.slot(l.start).edge));
-        g.text(&note, rect(PAD + dx, 478.0, INNER, 20.0), Font::Small, Align::Center, DIM);
+        let r = rect(PAD + dx, 481.0, INNER, 20.0);
+        g.text(&note, r, Font::Small, Align::Center, DIM.a(swap));
     }
 
+    fn switch(&self, g: &Gfx, r: Rect, v: f32, push: f32, accent: Rgba) {
+        g.fill(r, 11.0, Rgba(1.0, 1.0, 1.0, 0.12));
+        g.fill(r, 11.0, accent.a(v));
+        let ink = 0.95 - 0.87 * v;
+        g.circle(r.x + 11.0 + 16.0 * v, r.y + 11.0, 8.0 - push, Rgba(ink, ink, ink, 1.0));
+    }
     fn slider(&self, g: &Gfx, t: Rect, v: f32, grab: f32, accent: Rgba, stops: Option<&[(f32, Rgba)]>) {
         let r = t.h / 2.0;
         match stops {
@@ -951,15 +1276,28 @@ impl Ui {
                 _ => {
                     let v = self.toggles[row - 4].v;
                     let r = rect(right - 38.0, y + SET_H / 2.0 - 11.0, 38.0, 22.0);
-                    g.fill(r, 11.0, Rgba(1.0, 1.0, 1.0, 0.12));
-                    g.fill(r, 11.0, accent.a(v));
-                    let k = 8.0 - self.pressed(Hit::Toggle(row - 4));
-                    let ink = 0.95 - 0.87 * v;
-                    g.circle(r.x + 11.0 + 16.0 * v, r.y + 11.0, k, Rgba(ink, ink, ink, 1.0));
+                    self.switch(g, r, v, self.pressed(Hit::Toggle(row - 4)), accent);
                 }
             }
         }
     }
+}
+
+/// Önizlemede bir LED ya da boş yuva.
+struct Bar {
+    x: f32,
+    y: f32,
+    tall: bool,
+    color: [f32; 3],
+    on: f32,
+    near: f32,
+    show: f32,
+    /// Ekranın üzerine konmuş; monitörden sonra çizilir.
+    inside: bool,
+}
+
+fn cm(mm: f32) -> String {
+    format!("{:.2} cm", mm / 10.0).replace('.', ",")
 }
 
 /// Yuvanın önizlemedeki yeri, ekran kenarından `out` kadar dışarıda.

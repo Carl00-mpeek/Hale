@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::layout::Layout;
+use crate::layout::{Layout, Led};
 
 pub const ORDERS: [&str; 6] = ["RGB", "RBG", "GRB", "GBR", "BRG", "BGR"];
 
@@ -170,6 +170,7 @@ impl Config {
         let mut c = Config::default();
         let (mut count, mut pitch, mut size, mut first, mut cw) = (60, 1000.0 / 60.0, (0.0, 0.0), 0, false);
         let mut lit = Vec::new();
+        let (mut hand, mut manual) = (Vec::new(), false);
         let mut zones = Vec::new();
         for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
             let (k, v) = (k.trim(), v.trim());
@@ -213,6 +214,8 @@ impl Config {
                 "first" => first = v.parse().unwrap_or(0),
                 "clockwise" => cw = v == "1",
                 "layout" => lit = v.bytes().map(|b| b == b'1').collect(),
+                "manual" => manual = v == "1",
+                "hand" => hand = list().chunks_exact(2).map(|p| Led { at: p[0], depth: p[1] }).collect(),
                 // Eski sürümün kaydı; yerleşime çevrilir.
                 "zone" => {
                     if let [x, y, w, h] = list()[..] {
@@ -224,7 +227,9 @@ impl Config {
         }
         let known = !lit.is_empty();
         if known {
-            c.set_layout(Layout::restore(count, pitch, size, lit, first, cw));
+            let mut l = Layout::restore(count, pitch, size, lit, first, cw);
+            l.restore_hand(hand, manual);
+            c.set_layout(l);
         } else if !zones.is_empty() {
             c.zones = zones;
         }
@@ -250,7 +255,10 @@ impl Config {
             l.count, l.pitch, l.size.0, l.size.1, l.start, l.cw as u8
         );
         s.extend(l.lit.iter().map(|b| if *b { '1' } else { '0' }));
-        s + "\n"
+        // Elle dizilim: LED başına çevredeki yeri ve kenardan içeri uzaklığı, mm.
+        s += &format!("\nmanual={}\nhand=", l.manual as u8);
+        let hand: Vec<_> = l.hand.iter().map(|h| format!("{},{}", h.at, h.depth)).collect();
+        s + &hand.join(",") + "\n"
     }
 
     pub fn save(&self) {
@@ -291,6 +299,10 @@ mod tests {
         let mut l = Layout::new(90, 1000.0 / 74.0, (597.0, 336.0));
         l.flip();
         l.take(l.start);
+        c.set_layout(l.clone());
+        assert_eq!(Config::parse(&c.text()), (c.clone(), true));
+        l.set_manual(true);
+        l.move_led(7, Led { at: 123.4, depth: 56.7 }, false, 0.0);
         c.set_layout(l);
         assert_eq!(Config::parse(&c.text()), (c, true));
     }
