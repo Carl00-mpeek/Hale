@@ -1,12 +1,11 @@
-## Hale 1.0.2
+## Hale 1.0.3
 
-İlk sürüm. Hale, ekranın kenarındaki renkleri monitörün arkasındaki adreslenebilir LED şeride taşır.
+Birden fazla ekranı olanlar için ekran seçimi iyileşti.
 
-- **Üç kip:** ekranı izleme, tek renk ve akan renkler
-- **Gerçek ölçüyle dizilim:** ekran boyu, şeridin eni boyu ve LED aralığı hesaba katılır
-- **Elle dizme:** LED'leri tek tek sürükle; tıkladığın LED şeritte yanar
-- **Okuma derinliği:** ince bir kenardan ekranın ortasına kadar
-- **Prismatik'ten alma:** port, renk sırası ve LED yerleri
+- **Anlaşılır adlar:** Ayarlardaki Ekran satırı artık "1 / 2" yerine Sol, Sağ, Üst, Alt ya da Orta yazar; yanında çözünürlük ve birincil ekran notu durur
+- **Kalıcı seçim:** Hale seçtiğin ekranı kimliğinden tanır; ekranların sırası değişse de doğru ekranı izler
+
+Eski ayarların olduğu gibi çalışır. Ekranı başka bir porta takarsan yeniden seçmen gerekebilir.
 
 **Kurulum:** `Hale-Setup.exe` dosyasını indirip aç. Yönetici izni istemez; Başlat menüsüne eklenir ve Windows ayarlarından kaldırılabilir.
 
@@ -14,4 +13,4 @@ Windows 10 ve 11, 64 bit. Arduino'da Adalight protokolünü kullanan bir yazıl�
 
 ---
 
-First release. Hale carries the colours at the edges of your screen to an addressable LED strip behind the monitor. Download and run `Hale-Setup.exe`; it needs no administrator rights. Windows 10/11 x64, with an Adalight-compatible Arduino sketch. The interface is in Turkish. The installer is not code-signed, so Windows may warn when you open it.
+Better screen selection for multi-monitor setups: the settings page now names screens by their position (left, right, top, bottom) instead of a number, and Hale remembers the chosen screen by its identity, so reordering displays no longer makes it follow the wrong one. Existing settings keep working. Download and run `Hale-Setup.exe`; it needs no administrator rights. Windows 10/11 x64, with an Adalight-compatible Arduino sketch. The interface is in Turkish. The installer is not code-signed, so Windows may warn when you open it.
