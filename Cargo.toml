@@ -1,6 +1,6 @@
 [package]
 name = "hale"
-version = "1.0.3"
+version = "1.0.4"
 edition = "2021"
 description = "Ekranın ışığını LED şeride taşıyan küçük ambilight uygulaması"
 

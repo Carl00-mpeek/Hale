@@ -1,11 +1,11 @@
-## Hale 1.0.3
+## Hale 1.0.4
 
-Birden fazla ekranı olanlar için ekran seçimi iyileşti.
+Hale artık yeni sürüm çıkınca haber veriyor.
 
-- **Anlaşılır adlar:** Ayarlardaki Ekran satırı artık "1 / 2" yerine Sol, Sağ, Üst, Alt ya da Orta yazar; yanında çözünürlük ve birincil ekran notu durur
-- **Kalıcı seçim:** Hale seçtiğin ekranı kimliğinden tanır; ekranların sırası değişse de doğru ekranı izler
+- **Güncelleme denetimi:** Açılışta ve günde bir GitHub'a bakar; yeni sürüm varsa Windows bildirimi gösterir. Ana sayfadaki düğme, tepsi menüsü ve ayarlar indirme sayfasını açar
+- **Sürüm satırı:** Ayarların altında kullandığın sürüm ve güncel olup olmadığı yazar; istediğin an yeniden denetleyebilirsin
 
-Eski ayarların olduğu gibi çalışır. Ekranı başka bir porta takarsan yeniden seçmen gerekebilir.
+Hale yalnızca haber verir, kendisi bir şey indirmez ve kurmaz. Eski ayarların olduğu gibi çalışır.
 
 **Kurulum:** `Hale-Setup.exe` dosyasını indirip aç. Yönetici izni istemez; Başlat menüsüne eklenir ve Windows ayarlarından kaldırılabilir.
 
@@ -13,4 +13,4 @@ Windows 10 ve 11, 64 bit. Arduino'da Adalight protokolünü kullanan bir yazıl�
 
 ---
 
-Better screen selection for multi-monitor setups: the settings page now names screens by their position (left, right, top, bottom) instead of a number, and Hale remembers the chosen screen by its identity, so reordering displays no longer makes it follow the wrong one. Existing settings keep working. Download and run `Hale-Setup.exe`; it needs no administrator rights. Windows 10/11 x64, with an Adalight-compatible Arduino sketch. The interface is in Turkish. The installer is not code-signed, so Windows may warn when you open it.
+Hale now tells you when a new version is out. It checks GitHub at startup and once a day, shows a Windows notification, and offers a link to the download page on the main page, in the settings and in the tray menu. It never downloads or installs anything by itself. Existing settings keep working. Download and run `Hale-Setup.exe`; it needs no administrator rights. Windows 10/11 x64, with an Adalight-compatible Arduino sketch. The interface is in Turkish. The installer is not code-signed, so Windows may warn when you open it.
