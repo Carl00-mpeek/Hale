@@ -9,6 +9,7 @@ use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND};
 use crate::capture::{average, Bars, Capture};
 use crate::config::{kelvin, Config, Mode, ORDERS};
 use crate::serial::{packet, Serial};
+use crate::update::Update;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Link {
@@ -24,6 +25,7 @@ pub struct Shared {
     /// Arayüzdeki önizleme: algısal (gama öncesi) renkler.
     pub leds: Vec<[f32; 3]>,
     pub link: Link,
+    pub update: Update,
     /// Önizleme ya da durum her değiştiğinde artar.
     pub seq: u64,
     /// Yerleşim düzenlenirken şeritte görünen renkler.
@@ -42,6 +44,7 @@ pub fn init(cfg: Config) {
         cfg,
         leds,
         link: Link::Connecting,
+        update: Update::Checking,
         seq: 0,
         test: None,
         locked: false,

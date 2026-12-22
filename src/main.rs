@@ -10,6 +10,7 @@ mod icon;
 mod layout;
 mod serial;
 mod ui;
+mod update;
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -34,6 +35,7 @@ use ui::{Action, Ui};
 const CLASS: PCWSTR = w!("HaleWindow");
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHOW: u32 = WM_APP + 2;
+const WM_UPDATE: u32 = WM_APP + 3;
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -112,6 +114,7 @@ fn main() -> Result<()> {
             DEVICE_NOTIFY_WINDOW_HANDLE,
         );
 
+        update::watch(hwnd, WM_UPDATE);
         let motor = std::thread::spawn(engine::run);
         if !std::env::args().any(|a| a == "--tray") {
             show(hwnd);
@@ -176,9 +179,34 @@ unsafe fn tray(hwnd: HWND, op: NOTIFY_ICON_MESSAGE) {
     }
 }
 
+/// Tepside bir kerelik haber; üzerine tıklanınca `NIN_BALLOONUSERCLICK` gelir.
+unsafe fn announce(hwnd: HWND, version: &str) {
+    let mut d = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_INFO,
+        dwInfoFlags: NIIF_RESPECT_QUIET_TIME,
+        ..Default::default()
+    };
+    let title = format!("Hale {version} çıktı");
+    for (to, c) in d.szInfoTitle.iter_mut().zip(title.encode_utf16()) {
+        *to = c;
+    }
+    for (to, c) in d.szInfo.iter_mut().zip("İndirme sayfasını açmak için tıkla.".encode_utf16()) {
+        *to = c;
+    }
+    let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
+}
+
 unsafe fn tray_menu(hwnd: HWND) {
     let Ok(menu) = CreatePopupMenu() else { return };
     let on = with_ui(|u| u.cfg.on).unwrap_or(true);
+    let new = engine::shared().update.clone();
+    if let update::Update::New(v) = new {
+        let _ = AppendMenuW(menu, MF_STRING, 4, &HSTRING::from(format!("Hale {v} çıktı, indir")));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+    }
     let _ = AppendMenuW(menu, MF_STRING, 1, w!("Hale'yi göster"));
     let _ = AppendMenuW(menu, MF_STRING, 2, if on { w!("Işıkları kapat") } else { w!("Işıkları aç") });
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
@@ -196,6 +224,7 @@ unsafe fn tray_menu(hwnd: HWND) {
         3 => {
             let _ = DestroyWindow(hwnd);
         }
+        4 => update::act(),
         _ => {}
     }
 }
@@ -224,6 +253,7 @@ unsafe fn run(hwnd: HWND, action: Option<Action>) {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
         Some(Action::Autostart(on)) => set_autostart(on),
+        Some(Action::Update) => update::act(),
         _ => {}
     }
 }
@@ -314,6 +344,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
         WM_SHOW => show(hwnd),
+        WM_UPDATE => {
+            if let Some(v) = with_ui(Ui::news).flatten() {
+                announce(hwnd, &v);
+            }
+        }
         WM_TRAY => match lp.0 as u32 {
             WM_LBUTTONUP => {
                 if IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
@@ -323,6 +358,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
             }
             WM_RBUTTONUP => tray_menu(hwnd),
+            NIN_BALLOONUSERCLICK => update::act(),
             _ => {}
         },
         WM_WTSSESSION_CHANGE => match wp.0 as u32 {

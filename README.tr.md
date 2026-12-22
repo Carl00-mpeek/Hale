@@ -23,6 +23,7 @@
 - **Derinlik:** Her LED'in ekranın ne kadar içini okuyacağı: ince bir kenardan (%3) ortaya kadar (%50).
 - **Prismatik'ten al:** Prismatik'te ayarladığın LED yerlerini olduğu gibi alır. İlk açılışta port ve renk sırası da gelir.
 - Ekran kilitlenince, kapanınca ya da bilgisayar uyuyunca ışıklar söner.
+- Açılışta ve günde bir GitHub'a bakar, yeni sürüm çıktıysa haber verir. Kendisi indirmez ve kurmaz.
 
 ## Gerekenler
 

@@ -25,6 +25,7 @@ The app itself is currently in Turkish only; the names below are translations of
 - **Depth:** how far into the screen each LED reads, from a thin edge (3%) to the middle (50%).
 - **Import from Prismatik:** takes the LED positions you tuned in Prismatik as they are. On first launch the port and colour order come along too.
 - The lights go out when the screen locks or turns off, or the computer sleeps.
+- Checks GitHub at startup and once a day, and tells you when a new version is out. It never downloads or installs anything by itself.
 
 ## Requirements
 

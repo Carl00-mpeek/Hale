@@ -10,6 +10,7 @@ use crate::config::{kelvin, Config, Mode, ORDERS};
 use crate::engine::{hsv, shared, Link};
 use crate::gfx::{rect, Align, Font, Gfx, Rect, Rgba};
 use crate::layout::{snap, Edge, Layout, Slot, DENSITIES, MAX_COUNT, PITCH};
+use crate::update::{Update, VERSION};
 
 pub const W: f32 = 380.0;
 pub const H: f32 = 544.0;
@@ -43,6 +44,9 @@ const PITCH_TRACK: Rect = rect(PAD, 459.0, INNER, 6.0);
 const ACTS_Y: f32 = 479.0;
 const ACTS_H: f32 = 30.0;
 const FOLLOW: Rect = rect(PAD, 511.0, INNER, 28.0);
+/// Yeni sürüm haberi: ana sayfada düğme, ayarlarda son satır.
+const NEWS: Rect = rect(PAD, 503.0, INNER, 30.0);
+const VERSION_Y: f32 = SET_Y + 6.0 * SET_H;
 const SMALL_TRACK: Rect = rect(W - PAD - 156.0, 0.0, 100.0, 4.0);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -78,6 +82,8 @@ pub enum Hit {
     Follow,
     /// Elle dizerken boş yer: seçimi bırakır.
     Away,
+    /// Yeni sürümün sayfasını açar ya da yeniden denetler.
+    Update,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -110,6 +116,7 @@ pub enum Action {
     None,
     Hide,
     Autostart(bool),
+    Update,
 }
 
 /// Hedefine üstel olarak yaklaşan değer.
@@ -140,6 +147,7 @@ pub struct Ui {
     size: (u32, u32, f32),
     leds: Vec<[f32; 3]>,
     link: Link,
+    update: Update,
     seq: u64,
     last: Instant,
     dirty: bool,
@@ -201,6 +209,7 @@ impl Ui {
             size,
             leds: Vec::new(),
             link: Link::Connecting,
+            update: Update::Checking,
             seq: u64::MAX,
             last: Instant::now(),
             dirty: true,
@@ -676,8 +685,12 @@ impl Ui {
             }
             return match (4..6).find(|r| row(*r).has(p)) {
                 Some(r) => Hit::Toggle(r - 4),
+                None if rect(W / 2.0, VERSION_Y, W / 2.0 - PAD, SET_H).has(p) => Hit::Update,
                 None => Hit::None,
             };
+        }
+        if NEWS.has(p) && matches!(self.update, Update::New(_)) {
+            return Hit::Update;
         }
         if TABS.has(p) {
             return Hit::Tab((((p.0 - TABS.x) / (TABS.w / 3.0)) as usize).min(2));
@@ -689,6 +702,18 @@ impl Ui {
     fn apply(&mut self) {
         shared().cfg.clone_from(&self.cfg);
         self.dirty = true;
+    }
+
+    /// Bulunan yeni sürüm, kullanıcıya daha önce bildirilmediyse.
+    pub fn news(&mut self) -> Option<String> {
+        let Update::New(v) = shared().update.clone() else { return None };
+        if self.cfg.told == v {
+            return None;
+        }
+        self.cfg.told.clone_from(&v);
+        self.apply();
+        self.cfg.save();
+        Some(v)
     }
 
     pub fn toggle_power(&mut self) {
@@ -836,7 +861,7 @@ impl Ui {
                 self.toggles[1].to = self.autostart as u8 as f32;
                 return Action::Autostart(self.autostart);
             }
-            Hit::Close | Hit::None => {}
+            Hit::Close | Hit::Update | Hit::None => {}
         }
         Action::None
     }
@@ -899,6 +924,9 @@ impl Ui {
         if pressed == Hit::Close && CLOSE.has(p) {
             return Action::Hide;
         }
+        if pressed == Hit::Update && self.hit(p) == Hit::Update {
+            return Action::Update;
+        }
         Action::None
     }
 
@@ -948,6 +976,7 @@ impl Ui {
                 self.seq = s.seq;
                 self.leds.clone_from(&s.leds);
                 self.link = s.link;
+                self.update.clone_from(&s.update);
                 self.dirty = true;
             }
         }
@@ -1441,6 +1470,11 @@ impl Ui {
             self.slider(g, t, self.sliders[i].v, self.pressed(Hit::Slider(i)), accent, stops);
         }
         g.alpha = page;
+        if let Update::New(v) = &self.update {
+            let r = rect(NEWS.x + dx, NEWS.y, NEWS.w, NEWS.h).grow(-1.5 * self.pressed(Hit::Update));
+            g.fill(r, 11.0, Rgba(1.0, 1.0, 1.0, if self.hover == Hit::Update { 0.11 } else { 0.06 }));
+            g.text(&format!("Hale {v} çıktı, indir"), r, Font::Body, Align::Center, accent);
+        }
     }
 
     fn draw_settings(&self, g: &Gfx, accent: Rgba, dx: f32) {
@@ -1486,6 +1520,20 @@ impl Ui {
                     self.switch(g, r, v, self.pressed(Hit::Toggle(row - 4)), accent);
                 }
             }
+        }
+
+        let y = VERSION_Y;
+        g.fill(rect(PAD + dx, y, INNER, 1.0), 0.0, Rgba(1.0, 1.0, 1.0, 0.05));
+        g.text(&format!("Sürüm {VERSION}"), rect(PAD + dx, y, 150.0, SET_H), Font::Body, Align::Left, TEXT);
+        let (state, color, glyph) = match &self.update {
+            Update::Checking => ("Denetleniyor".to_string(), DIM, ""),
+            Update::Current => ("Güncel".to_string(), DIM, "\u{E72C}"),
+            Update::New(v) => (format!("{v} çıktı, indir"), accent, "\u{E896}"),
+            Update::Failed => ("Denetlenemedi".to_string(), WARN, "\u{E72C}"),
+        };
+        g.text(&state, rect(PAD + dx, y, INNER - 36.0, SET_H), Font::Body, Align::Right, color);
+        if !glyph.is_empty() {
+            self.icon_button(g, rect(W - PAD - 30.0 + dx, y + 4.0, 30.0, 30.0), Hit::Update, glyph, false);
         }
     }
 }

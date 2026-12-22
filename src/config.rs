@@ -44,6 +44,8 @@ pub struct Config {
     pub monitor_id: String,
     pub gamma: f32,
     pub balance: [f32; 3],
+    /// Bildirimi gösterilmiş son güncelleme; aynısı her açılışta yinelenmesin.
+    pub told: String,
     pub layout: Layout,
     /// `layout`tan hesaplanır, şerit sırasıyla.
     pub zones: Vec<Zone>,
@@ -71,6 +73,7 @@ impl Default for Config {
             monitor_id: String::new(),
             gamma: 2.0,
             balance: [1.0; 3],
+            told: String::new(),
             zones: layout.zones(),
             layout,
         }
@@ -228,6 +231,7 @@ impl Config {
                         c.balance = [r, g, b].map(|f| f.clamp(0.0, 1.0));
                     }
                 }
+                "told" => c.told = v.into(),
                 "leds" => count = v.parse().unwrap_or(count),
                 "pitch_mm" => pitch = v.parse().unwrap_or(pitch),
                 "screen_mm" => {
@@ -285,10 +289,10 @@ impl Config {
         let [r, g, b] = self.balance;
         let mut s = format!(
             "on={}\nmode={mode}\nbright={}\nsmooth={}\nvivid={}\nhue={}\nsat={}\nspeed={}\nspread={}\ntemp={}\n\
-             skip_bars={}\nport={}\nbaud={}\norder={}\nmonitor={}\nmonitor_id={}\ngamma={}\nbalance={r},{g},{b}\n",
+             skip_bars={}\nport={}\nbaud={}\norder={}\nmonitor={}\nmonitor_id={}\ngamma={}\nbalance={r},{g},{b}\ntold={}\n",
             self.on as u8, self.bright, self.smooth, self.vivid, self.hue, self.sat, self.speed, self.spread,
             self.temp, self.skip_bars as u8, self.port, self.baud, ORDERS[self.order], self.monitor,
-            self.monitor_id, self.gamma,
+            self.monitor_id, self.gamma, self.told,
         );
         let l = &self.layout;
         s += &format!(
@@ -341,6 +345,7 @@ mod tests {
             order: 2,
             hue: 0.25,
             balance: [1.0, 0.97, 0.99],
+            told: "1.2.3".into(),
             monitor: 1,
             monitor_id: r"\\?\DISPLAY#ABC1234#5&1a2b3c&0&UID4352#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}".into(),
             ..Default::default()
