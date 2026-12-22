@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use windows::Win32::Foundation::HWND;
 
+use crate::capture::{pick, place_name, screens, size_mm, Screen};
 use crate::config::{kelvin, Config, Mode, ORDERS};
 use crate::engine::{hsv, shared, Link};
 use crate::gfx::{rect, Align, Font, Gfx, Rect, Rgba};
@@ -169,7 +170,7 @@ pub struct Ui {
     /// Prismatik'te kayıtlı dizilim ve monitörü.
     prism: Option<(usize, Layout)>,
     /// Alınmadan önceki monitör ve dizilim, alınan dizilim.
-    undo: Option<(usize, Layout, Layout)>,
+    undo: Option<((usize, String), Layout, Layout)>,
     /// Aralık sürüklenirken başlangıçtaki yerleşim; ileri geri gitmek biçimi bozmaz.
     base: Option<Layout>,
     test: Vec<[f32; 3]>,
@@ -179,7 +180,7 @@ pub struct Ui {
     pitch: Anim,
     autostart: bool,
     ports: Vec<String>,
-    monitors: usize,
+    screens: Vec<Screen>,
     page: Anim,
     rows: Anim,
     tab: Anim,
@@ -230,7 +231,7 @@ impl Ui {
             pitch: Anim::at(pitch_to_t(cfg.layout.pitch)),
             autostart,
             ports: Vec::new(),
-            monitors: 1,
+            screens: Vec::new(),
             page: Anim::at(1.0),
             rows: Anim::at(1.0),
             tab: Anim::at(cfg.mode as usize as f32),
@@ -447,6 +448,11 @@ impl Ui {
         self.set_layout(l);
     }
 
+    /// Işığın geldiği ekranın `screens` içindeki yeri.
+    fn screen(&self) -> usize {
+        pick(self.screens.iter().map(|s| s.id.as_str()), &self.cfg.monitor_id, self.cfg.monitor)
+    }
+
     /// Alınan Prismatik dizilimi hâlâ ekranda mı; öyleyse düğme geri alır.
     fn taken(&self) -> bool {
         self.undo.as_ref().is_some_and(|(_, _, new)| *new == self.cfg.layout)
@@ -458,11 +464,13 @@ impl Ui {
             Some((monitor, old, new)) if new == self.cfg.layout => (monitor, old),
             _ => {
                 let Some((monitor, l)) = self.prism.clone() else { return };
-                self.undo = Some((self.cfg.monitor, self.cfg.layout.clone(), l.clone()));
-                (monitor, l)
+                let old = (self.cfg.monitor, self.cfg.monitor_id.clone());
+                self.undo = Some((old, self.cfg.layout.clone(), l.clone()));
+                let id = screens().into_iter().nth(monitor).map_or(String::new(), |s| s.id);
+                ((monitor, id), l)
             }
         };
-        self.cfg.monitor = monitor;
+        (self.cfg.monitor, self.cfg.monitor_id) = monitor;
         if l.manual && self.hand.v < 0.05 {
             self.lift(&self.cfg.layout.clone());
         }
@@ -700,7 +708,7 @@ impl Ui {
                 self.go(if self.view == View::Settings { View::Main } else { View::Settings });
                 if self.view == View::Settings {
                     self.ports = crate::serial::ports();
-                    self.monitors = crate::capture::outputs().len().max(1);
+                    self.screens = screens();
                 }
             }
             Hit::Place => self.go(if self.view == View::Layout { View::Main } else { View::Layout }),
@@ -804,9 +812,10 @@ impl Ui {
                         self.cfg.port = self.ports[i.map_or(0, |i| cycle(i, self.ports.len()))].clone();
                     }
                     1 => self.cfg.order = cycle(self.cfg.order, ORDERS.len()),
-                    2 if self.monitors > 1 => {
-                        self.cfg.monitor = cycle(self.cfg.monitor.min(self.monitors - 1), self.monitors);
-                        let (l, screen) = (&self.cfg.layout, crate::capture::size_mm(self.cfg.monitor));
+                    2 if self.screens.len() > 1 => {
+                        let i = cycle(self.screen(), self.screens.len());
+                        (self.cfg.monitor, self.cfg.monitor_id) = (i, self.screens[i].id.clone());
+                        let (l, screen) = (&self.cfg.layout, size_mm(i));
                         // Şeridin ekrana göre payı aynı kalır.
                         let size = (l.size.0 * screen.0 / l.screen.0, l.size.1 * screen.1 / l.screen.1);
                         let mut l = l.remake(l.pitch, size);
@@ -1445,12 +1454,20 @@ impl Ui {
             let right = W - PAD + dx;
             match row {
                 0..=2 => {
+                    let (a, b) = Ui::step_rects(row);
                     let value = match row {
                         0 => self.cfg.port.clone(),
                         1 => ORDERS[self.cfg.order].into(),
-                        _ => format!("{} / {}", self.cfg.monitor.min(self.monitors - 1) + 1, self.monitors),
+                        _ => {
+                            let (i, rects) = (self.screen(), self.screens.iter().map(|s| s.rect).collect::<Vec<_>>());
+                            if let Some([x, y0, w, h]) = rects.get(i) {
+                                let main = if (*x, *y0) == (0.0, 0.0) { "birincil, " } else { "" };
+                                let r = rect(PAD + dx, y, a.x - PAD - 8.0, SET_H);
+                                g.text(&format!("{main}{w} × {h}"), r, Font::Small, Align::Right, DIM);
+                            }
+                            place_name(&rects, i)
+                        }
                     };
-                    let (a, b) = Ui::step_rects(row);
                     for (r, d, glyph) in [(a, -1, "\u{E76B}"), (b, 1, "\u{E76C}")] {
                         self.icon_button(g, rect(r.x + dx, r.y, r.w, r.h), Hit::Step(row, d), glyph, false);
                     }
@@ -1488,8 +1505,8 @@ struct Bar {
 
 /// Prismatik kuruluysa oradaki dizilim; dosyalar yalnızca okunur.
 fn prismatik() -> Option<(usize, Layout)> {
-    let screens: Vec<_> = crate::capture::outputs().iter().map(|o| o.2).collect();
-    Config::from_prismatik(&screens, crate::capture::size_mm)
+    let rects: Vec<_> = screens().iter().map(|s| s.rect).collect();
+    Config::from_prismatik(&rects, size_mm)
 }
 
 /// Ekranın köşegeni.

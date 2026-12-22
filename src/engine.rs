@@ -82,7 +82,7 @@ fn to_bytes(c: &[f32; 3], cfg: &Config) -> [u8; 3] {
 }
 
 pub fn run() {
-    let mut cap: Option<(usize, Capture)> = None;
+    let mut cap: Option<((usize, String), Capture)> = None;
     let mut cap_retry = Instant::now();
     let mut bars = Bars::default();
     let mut serial: Option<(String, Serial)> = None;
@@ -134,12 +134,13 @@ pub fn run() {
         } else if lit {
             target = match cfg.mode {
                 Mode::Screen => {
-                    if cap.as_ref().is_some_and(|(m, _)| *m != cfg.monitor) {
+                    if cap.as_ref().is_some_and(|((m, id), _)| *m != cfg.monitor || *id != cfg.monitor_id) {
                         cap = None;
                         cap_retry = start;
                     }
                     if cap.is_none() && start >= cap_retry {
-                        cap = Capture::new(cfg.monitor).ok().map(|c| (cfg.monitor, c));
+                        let new = Capture::new(cfg.monitor, &cfg.monitor_id).ok();
+                        cap = new.map(|c| ((cfg.monitor, cfg.monitor_id.clone()), c));
                         cap_retry = start + Duration::from_millis(500);
                     }
                     if cap.as_mut().is_some_and(|(_, c)| c.grab().is_err()) {

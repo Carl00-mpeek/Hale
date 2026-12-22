@@ -61,8 +61,14 @@ fn main() -> Result<()> {
             return Ok(());
         }
 
-        let screens: Vec<_> = capture::outputs().iter().map(|o| o.2).collect();
-        let (cfg, placed) = config::Config::load(&screens, capture::size_mm);
+        let screens = capture::screens();
+        let rects: Vec<_> = screens.iter().map(|s| s.rect).collect();
+        let (mut cfg, placed) = config::Config::load(&rects, capture::size_mm);
+        // Eski kayıtta yalnızca ekranın sırası var; kimliği eklenir.
+        if let Some(s) = screens.get(cfg.monitor).filter(|s| cfg.monitor_id.is_empty() && !s.id.is_empty()) {
+            cfg.monitor_id.clone_from(&s.id);
+            cfg.save();
+        }
         engine::init(cfg.clone());
 
         let inst: HINSTANCE = GetModuleHandleW(None)?.into();

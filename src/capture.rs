@@ -33,6 +33,47 @@ pub fn outputs() -> Vec<(IDXGIAdapter1, IDXGIOutput, [f32; 4])> {
     list
 }
 
+/// Seçilebilen ekran.
+pub struct Screen {
+    /// Windows'taki kimliği; ekranların sırası değişse de aynı kalır. Okunamazsa boş.
+    pub id: String,
+    /// Masaüstündeki yeri: x, y, genişlik, yükseklik.
+    pub rect: [f32; 4],
+}
+
+/// `outputs` ile aynı sırada.
+pub fn screens() -> Vec<Screen> {
+    let list = outputs();
+    list.iter().map(|(_, o, r)| Screen { id: device_id(o).unwrap_or_default(), rect: *r }).collect()
+}
+
+/// Kayıtlı ekranın bugünkü sırası. Kimliği bulunamazsa kayıtlı sıra, o da yoksa ilk ekran.
+pub fn pick<'a>(ids: impl ExactSizeIterator<Item = &'a str>, id: &str, index: usize) -> usize {
+    let fallback = if index < ids.len() { index } else { 0 };
+    let mut ids = ids;
+    ids.position(|i| !id.is_empty() && i == id).unwrap_or(fallback)
+}
+
+/// Ekranın kullanıcının gördüğü yerine göre adı; yerleri karışıksa sıra numarası.
+pub fn place_name(rects: &[[f32; 4]], i: usize) -> String {
+    let number = format!("{} / {}", i + 1, rects.len());
+    let Some(me) = rects.get(i) else { return number };
+    // Bir eksende hiç çakışmıyorlarsa o eksendeki sıra adı verir.
+    for (axis, names) in [(0, ["Sol", "Orta", "Sağ"]), (1, ["Üst", "Orta", "Alt"])] {
+        let apart = |a: &[f32; 4], b: &[f32; 4]| a[axis] + a[axis + 2] <= b[axis] || b[axis] + b[axis + 2] <= a[axis];
+        if !rects.iter().enumerate().all(|(k, a)| rects[k + 1..].iter().all(|b| apart(a, b))) {
+            continue;
+        }
+        let before = rects.iter().filter(|r| r[axis] < me[axis]).count();
+        match rects.len() {
+            2 => return names[before * 2].into(),
+            3 => return names[before].into(),
+            _ => {}
+        }
+    }
+    number
+}
+
 /// Monitörün görüntü alanı, mm. EDID yoksa ya da saçmaysa 24 inç varsayılır.
 pub fn size_mm(monitor: usize) -> (f32, f32) {
     let list = outputs();
@@ -51,14 +92,21 @@ pub fn size_mm(monitor: usize) -> (f32, f32) {
     }
 }
 
-fn read_edid(output: &IDXGIOutput) -> Option<Vec<u8>> {
+/// `\\?\DISPLAY#model#örnek#{...}`
+fn device_id(output: &IDXGIOutput) -> Option<String> {
     unsafe {
         let name = output.GetDesc().ok()?.DeviceName;
         let mut d = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
         const INTERFACE_NAME: u32 = 1;
         EnumDisplayDevicesW(PCWSTR(name.as_ptr()), 0, &mut d, INTERFACE_NAME).ok().ok()?;
-        // \\?\DISPLAY#model#örnek#{...}
-        let id = String::from_utf16_lossy(&d.DeviceID);
+        let len = d.DeviceID.iter().position(|c| *c == 0).unwrap_or(d.DeviceID.len());
+        Some(String::from_utf16_lossy(&d.DeviceID[..len]))
+    }
+}
+
+fn read_edid(output: &IDXGIOutput) -> Option<Vec<u8>> {
+    unsafe {
+        let id = device_id(output)?;
         let mut parts = id.split('#').skip(1);
         let (model, instance) = (parts.next()?, parts.next()?);
         let key = HSTRING::from(format!(
@@ -92,9 +140,10 @@ pub struct Capture {
 }
 
 impl Capture {
-    pub fn new(monitor: usize) -> Result<Capture> {
+    pub fn new(monitor: usize, id: &str) -> Result<Capture> {
         let list = outputs();
-        let (adapter, output, _) = list.get(monitor).or(list.first()).ok_or(E_FAIL)?;
+        let ids: Vec<_> = list.iter().map(|(_, o, _)| device_id(o).unwrap_or_default()).collect();
+        let (adapter, output, _) = list.get(pick(ids.iter().map(String::as_str), id, monitor)).ok_or(E_FAIL)?;
         let (mut device, mut ctx) = (None, None);
         unsafe {
             D3D11CreateDevice(
@@ -249,6 +298,29 @@ mod tests {
     /// Üst ve alt 4 satırı siyah, ortası düz kırmızı 40×40 görüntü.
     fn letterbox() -> Vec<u8> {
         (0..40).flat_map(|y| [0, 0, if (4..36).contains(&y) { 255 } else { 0 }, 255].repeat(40)).collect()
+    }
+
+    #[test]
+    fn picked_screen_survives_reordering() {
+        let pick = |ids: &[&str], id, index| pick(ids.iter().copied(), id, index);
+        assert_eq!(pick(&["a", "b"], "b", 1), 1);
+        assert_eq!(pick(&["b", "a"], "b", 1), 0);
+        assert_eq!(pick(&["a", "c"], "b", 1), 1); // takılı değil: eski sıra
+        assert_eq!(pick(&["a"], "b", 1), 0);
+        assert_eq!(pick(&["", ""], "", 1), 1); // eski kayıt
+        assert_eq!(pick(&[], "b", 1), 0);
+    }
+
+    #[test]
+    fn screens_are_named_by_place() {
+        let at = |x: f32, y: f32| [x, y, 1920.0, 1080.0];
+        let names = |r: &[[f32; 4]]| (0..r.len()).map(|i| place_name(r, i)).collect::<Vec<_>>();
+        assert_eq!(names(&[at(0.0, 0.0), at(1920.0, 200.0)]), ["Sol", "Sağ"]);
+        assert_eq!(names(&[at(0.0, 0.0), at(-1920.0, 0.0)]), ["Sağ", "Sol"]);
+        assert_eq!(names(&[at(0.0, 0.0), at(300.0, -1080.0)]), ["Alt", "Üst"]);
+        assert_eq!(names(&[at(0.0, 0.0), at(-1920.0, 0.0), at(1920.0, 0.0)]), ["Orta", "Sol", "Sağ"]);
+        assert_eq!(names(&[at(0.0, 0.0), at(1920.0, 0.0), at(0.0, 1080.0)]), ["1 / 3", "2 / 3", "3 / 3"]);
+        assert_eq!(names(&[at(0.0, 0.0)]), ["1 / 1"]);
     }
 
     #[test]
